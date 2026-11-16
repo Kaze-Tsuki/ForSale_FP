@@ -9,7 +9,7 @@ project(ForSale CXX)
 # ncursees for client
 find_package(Curses REQUIRED)
 
-add_subdirectory(src/lib)
+add_subdirectory(src/mylib)
 add_subdirectory(src/cli)
 add_subdirectory(src/srv)
 add_subdirectory(src/logger)
