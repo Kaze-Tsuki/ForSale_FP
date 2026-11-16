@@ -1,0 +1,49 @@
+# =========================
+# CMake 建置與暫存目錄
+# =========================
+# 常見的建置資料夾名稱（建議採用 Out-of-source 建置）
+build/
+bin/
+lib/
+Out/
+Debug/
+Release/
+
+# CMake 自動產生的暫存檔案與快取
+CMakeCache.txt
+CMakeFiles/
+CMakeScripts/
+cmake-install.cmake
+cmake_install.cmake
+Makefile
+install_manifest.txt
+CPackConfig.cmake
+CratConfig.cmake
+ctestfiles.cmake
+Testing/
+
+# =========================
+# IDE 與編輯器設定檔
+# =========================
+# Visual Studio
+.vs/
+*.vcxproj
+*.vcxproj.filters
+*.vcxproj.user
+*.sln
+
+# Visual Studio Code (VS Code)
+.vscode/
+
+# CLion
+.idea/
+
+# Xcode
+.xcodeproj/
+.xcworkspace/
+
+# =========================
+# 作業系統暫存檔
+# =========================
+.DS_Store
+Thumbs.db
