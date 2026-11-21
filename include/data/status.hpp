@@ -9,13 +9,15 @@ struct RoomSetting {
   uint8_t min_users, max_users;
   uint8_t rounds;
   uint8_t bid_target_amount_diff;
+  uint8_t is_private;
   uint8_t money;
   uint8_t check_deck[51];
+  uint8_t password[25];
 };
 
 struct RoomInfoBrief {
   uint16_t room_id;
-  uint8_t min_users, max_users;
+  uint8_t min_users, max_users, cur_users;
   uint8_t rounds;
 };
 

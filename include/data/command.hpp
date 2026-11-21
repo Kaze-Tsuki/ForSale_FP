@@ -5,6 +5,8 @@
 
 // Command type setup
 enum class CmdType : uint8_t {
+  NO_MSG = 0,
+
   LOGIN = 1,
   EXIT = 2,
   CHAT = 11,

@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <memory.h>
 #include <memory>
@@ -13,36 +14,47 @@
 #include "data/status.hpp"
 
 class GameRoom : public Room, public std::enable_shared_from_this<GameRoom> {
+  friend class ServerContext;
+  friend class SessionManager;
+
 private:
   uint16_t room_id;
   GameBoardState state;
   std::shared_ptr<RoomSetting> config;
   std::vector<GameUserState> users;
   uint8_t users_size;
-  std::weak_ptr<ServerContext> ctx_;
+  ServerContext *ctx_;
   std::vector<struct pollfd> fds;
 
   // return val : need_broadcast
-  bool preparing(RawPacket *in, RawPacket *out);
-  bool game(RawPacket *in, RawPacket *out);
-  void chat_msg(RawPacket *in, RawPacket *out);
+  bool preparing(int sender_fd, RawPacket *in, RawPacket *out);
+  bool game(int sender_fd, RawPacket *in, RawPacket *out);
 
-  void register_user(int fd, int user_no);
+  void lock_queue();
+  void chat_msg(int sender_fd, RawPacket *in, RawPacket *out);
+
+  void register_user(int fd);
   int16_t get_user(int fd);
 
   // idx: index in the fds
   void user_leave(int idx);
+  void handle_rejoin(int fd, int uid);
 
   // Server forced to close
   void arbitrary_close();
 
 public:
+  std::atomic<bool> visible;
   // Setup game rule, init
   GameRoom(int room_id, int owner_fd, std::shared_ptr<RoomSetting> rule,
-           std::shared_ptr<ServerContext> ctx);
+           ServerContext *ctx);
 
   // Game end, remove from context
   void close_room();
+
+  // get rule to check password
+  std::shared_ptr<RoomSetting> get_config();
+
   // free memory
   ~GameRoom();
 
@@ -51,4 +63,4 @@ public:
 };
 
 void GameRoomThreadFactory(int owner_fd, std::shared_ptr<RoomSetting>,
-                           std::shared_ptr<ServerContext> ctx);
+                           ServerContext *ctx);

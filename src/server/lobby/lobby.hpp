@@ -4,7 +4,9 @@
 
 #include "../context/context.hpp"
 #include "../srv_lib/room.hpp"
+#include "data/packet.hpp"
 #include <memory>
+#include <sys/poll.h>
 #include <vector>
 
 #define LOBBY_THREAD_AMOUNT 4
@@ -14,10 +16,14 @@ class LobbyPool;
 class Lobby : public Room {
 private:
   int hold_connections;
-  std::weak_ptr<ServerContext> ctx_;
+  ServerContext *ctx_;
+  std::vector<struct pollfd> pollfds;
+
+  bool process_pkt(int fd, RawPacket *in, RawPacket *out);
+  void arbitrary_close();
 
 public:
-  Lobby(std::shared_ptr<ServerContext>);
+  Lobby(ServerContext *);
   void run() override;
   int get_conn_amount();
 };
@@ -25,11 +31,11 @@ public:
 class LobbyPool {
 private:
   std::vector<std::shared_ptr<Lobby>> pool;
-  std::weak_ptr<ServerContext> ctx_;
+  ServerContext *ctx_;
   std::atomic<uint16_t> push_counter;
 
 public:
-  LobbyPool(std::shared_ptr<ServerContext>);
+  LobbyPool(ServerContext *ctx);
   void push_connection(RoomComm);
   void notify_all(RoomComm);
 };

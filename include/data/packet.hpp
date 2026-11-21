@@ -35,9 +35,9 @@ struct RoomMsg {
   char;              // alignment
   uint16_t room_id;  // enter room
   char password[25]; // enter room
-  // 105 B
+  // 131 B
   RoomSetting room_set; // create room
-  char padding[122];
+  char padding[96];
 };
 
 struct BidMsg {

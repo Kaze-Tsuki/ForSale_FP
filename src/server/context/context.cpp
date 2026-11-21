@@ -1,5 +1,17 @@
 #include "context.hpp"
+#include "../game/game.hpp"
+#include "../lobby/lobby.hpp"
+#include "data/status.hpp"
+#include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <ctime>
+#include <memory>
+#include <mutex>
+#include <shared_mutex>
+#include <stdatomic.h>
+#include <unordered_map>
+#include <vector>
 
 static inline uint8_t round_func(uint8_t val, uint8_t key) {
   uint16_t v = (val ^ key) * 0x2Du;
@@ -33,3 +45,108 @@ uint16_t feistel_decode(uint16_t x, const uint8_t keys[4]) {
 }
 
 SessionManager::SessionManager() : room_id_(0), user_id_(0) {}
+
+uint16_t SessionManager::create_user_id() {
+  static const uint8_t keys[4] = {0x1a, 0xb2, 0xf9, 0x55};
+  int x = user_id_.fetch_add(1, std::memory_order_relaxed);
+  return feistel_encode(x, keys);
+}
+
+uint16_t SessionManager::create_room_id() {
+  int x = room_id_.fetch_add(1, std::memory_order_relaxed);
+  return x;
+}
+
+void SessionManager::reg_user(uint16_t uuid, std::shared_ptr<GameRoom> ptr) {
+  std::unique_lock lock{user_rw_mtx};
+  user_room_map_.insert({uuid, ptr});
+}
+void SessionManager::deregister_user(uint16_t uuid) {
+  std::unique_lock lock{user_rw_mtx};
+  user_room_map_.erase(uuid);
+}
+
+void SessionManager::reg_room(uint16_t room_id, std::shared_ptr<GameRoom> ptr) {
+  std::unique_lock lock{room_rw_mtx};
+  game_room_record_.insert({room_id, ptr});
+}
+void SessionManager::destroy_room(uint16_t room_id) {
+  std::unique_lock lock{room_rw_mtx};
+  game_room_record_.erase(room_id);
+}
+
+std::shared_ptr<GameRoom> SessionManager::get_room_by_uid(uint16_t uuid) {
+  std::shared_lock lock{user_rw_mtx};
+  auto tmp = user_room_map_.find(uuid);
+  if (tmp != user_room_map_.end())
+    return tmp->second;
+  else
+    return std::shared_ptr<GameRoom>{};
+}
+
+std::shared_ptr<GameRoom> SessionManager::get_room_by_rid(uint16_t rid) {
+  std::shared_lock lock{room_rw_mtx};
+  auto tmp = game_room_record_.find(rid);
+  if (tmp != game_room_record_.end())
+    return tmp->second;
+  else
+    return std::shared_ptr<GameRoom>{};
+}
+
+// Server Context
+ServerContext::ServerContext() : session_mgr_(), lobby_pool_() {}
+
+ServerContext::~ServerContext() {
+  // broadcast shutdown
+  for (auto &x : session_mgr_->game_room_record_) {
+    x.second->ev_qu_.put({RoomEvent::SHUTDOWN});
+  }
+  lobby_pool_->notify_all({RoomEvent::SHUTDOWN});
+}
+
+std::shared_ptr<const std::vector<RoomInfoBrief>>
+ServerContext::get_room_info() {
+  using namespace std::chrono;
+  auto now_ns = steady_clock::now().time_since_epoch();
+  auto last_ns = last_update_ns_.load(std::memory_order_acquire);
+
+  // fast path
+  if (now_ns - last_ns < seconds(1)) {
+    return cached_room_list_.load();
+  }
+
+  // slow path
+  std::lock_guard update_lock{update_mtx_};
+  now_ns = steady_clock::now().time_since_epoch();
+  // backup slow path
+  if (now_ns - last_update_ns_.load(std::memory_order_relaxed) < seconds(1)) {
+    return cached_room_list_.load();
+  }
+
+  auto tmp = std::make_shared<std::vector<RoomInfoBrief>>();
+  {
+    std::shared_lock room_lock{session_mgr_->room_rw_mtx};
+    tmp->reserve(session_mgr_->game_room_record_.size());
+
+    for (const auto &[room_id, room_ptr] : session_mgr_->game_room_record_) {
+      if (!room_ptr->visible.load(std::memory_order_acquire))
+        continue;
+
+      RoomInfoBrief info;
+      info.room_id = room_id;
+      info.cur_users = room_ptr->users.size();
+      info.max_users = room_ptr->config->max_users;
+      info.min_users = room_ptr->config->min_users;
+      info.rounds = room_ptr->config->rounds;
+
+      tmp->push_back(std::move(info));
+    }
+  }
+
+  cached_room_list_.store(
+      std::shared_ptr<const std::vector<RoomInfoBrief>>(tmp));
+  last_update_ns_.store(steady_clock::now().time_since_epoch(),
+                        std::memory_order_release);
+
+  return tmp;
+}

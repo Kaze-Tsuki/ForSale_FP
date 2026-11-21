@@ -3,10 +3,13 @@
 #include "data/command.hpp"
 #include "data/packet.hpp"
 #include "data/status.hpp"
+#include <atomic>
 #include <cerrno>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <poll.h>
+#include <ranges>
 #include <sys/poll.h>
 #include <sys/socket.h>
 #include <thread>
@@ -14,7 +17,7 @@
 #include <vector>
 
 void GameRoomThreadFactory(int owner_fd, std::shared_ptr<RoomSetting> rule,
-                           std::shared_ptr<ServerContext> ctx) {
+                           ServerContext *ctx) {
   uint16_t room_id = ctx->session_mgr_->create_room_id();
   std::shared_ptr<GameRoom> gr =
       std::make_shared<GameRoom>(room_id, owner_fd, rule, ctx);
@@ -24,14 +27,14 @@ void GameRoomThreadFactory(int owner_fd, std::shared_ptr<RoomSetting> rule,
 }
 
 GameRoom::GameRoom(int room_id, int owner_fd, std::shared_ptr<RoomSetting> rule,
-                   std::shared_ptr<ServerContext> ctx)
+                   ServerContext *ctx)
     : config(rule), ctx_(ctx), room_id(room_id) {
   // Room reg is done by lobby
 
   users.reserve(rule->max_users);
 
   users_size = 0;
-  register_user(owner_fd, 0);
+  register_user(owner_fd);
 }
 
 GameRoom::~GameRoom() = default;
@@ -42,104 +45,164 @@ void GameRoom::close_room() {
   for (int i = 0; i < users_size; i++) {
     if (users[i].fd == 0)
       continue;
-    ctx_.lock()->session_mgr_->deregister_user(users[i].user_id);
-    ctx_.lock()->lobby_pool_->push_connection(
+    ctx_->session_mgr_->deregister_user(users[i].user_id);
+    ctx_->lobby_pool_->push_connection(
         RoomComm{RoomEvent::NORMMAL_CONNECTION, users[i].fd});
   }
   // deregister itself by remove from map
-  ctx_.lock()->session_mgr_->destroy_room(room_id);
+  ctx_->session_mgr_->destroy_room(room_id);
+}
+
+void GameRoom::handle_rejoin(int fd, int uid) {
+  for (auto &status : users) {
+    if (status.user_id == uid)
+      status.fd = fd;
+  }
+  fds.push_back({fd, POLLIN, 0});
 }
 
 void GameRoom::run() {
   // handle fds & event queue events
 
   while (1) {
-    if (!ev_qu_.is_empty()) {
+    while (!ev_qu_.is_empty()) {
       RoomComm msg = ev_qu_.get();
       if (msg.ev == RoomEvent::SHUTDOWN) {
         arbitrary_close();
         return;
       } else if (msg.ev == RoomEvent::NORMMAL_CONNECTION) {
         fds.push_back(pollfd{msg.connfd, POLLIN, 0});
-        // TODO: Register user & send register msg
-        // add user to user_state
-      }
-      // TODO: Rejoin connection handling
 
-      // update every second
-      int ret = poll(fds.data(), fds.size(), 1000);
-      if (ret < 0) {
-        // Record to logger
-        break;
-      }
-      if (ret == 0)
-        continue;
-
-      RawPacket pkt_in, pkt_out;
-      for (int i = 0; i < fds.size(); ++i) {
-        auto &fd = fds.at(i);
-        if (!(fd.revents & (POLLIN | POLLHUP | POLLERR))) {
-          continue;
-        }
-
-        int valread = recv(fd.fd, &pkt_in, 256, MSG_PEEK);
-        if (valread == 0) {
-          // User leave
-          user_leave(i);
-          fds.erase(fds.begin() + i);
-          i--;
-          continue;
-        } else if (valread < 0) {
-          if (errno != EAGAIN && errno != EWOULDBLOCK) {
-            user_leave(i);
-          }
-          continue;
-        } else if (valread < 256) {
-          // packet fragmented read later
-          continue;
-        }
-
-        // start to read
-        valread = recv(fd.fd, &pkt_in, 256, 0);
-
-        bool is_broadcast_pkt = false;
-        if (state.stage == GameStage::WAITING)
-          is_broadcast_pkt = preparing(&pkt_in, &pkt_out);
-        else if (state.stage == GameStage::END) {
-          // Notice that since thread hold one shared ptr to this obj
-          // there is no UAF problem with self destroying
-          close_room();
-          return;
+        if (users_size >= config->max_users) {
+          ctx_->lobby_pool_->push_connection(msg);
         } else {
-          is_broadcast_pkt = game(&pkt_in, &pkt_out);
+          register_user(msg.connfd);
+          NoteMsg pkt{CmdType::NOTIFY, NoteType::TRANSFER_ROOM, ""};
+          send(msg.connfd, &pkt, 256, MSG_NOSIGNAL);
         }
-
-        // start transitting
-        if (is_broadcast_pkt)
-          for (auto &x : fds)
-            send(x.fd, &pkt_out, 256, MSG_NOSIGNAL);
-        else
-          send(fd.fd, &pkt_out, 256, MSG_NOSIGNAL);
+      } else if (msg.ev == RoomEvent::REJOIN_CONNECTION) {
+        handle_rejoin(msg.connfd, msg.uid);
+        NoteMsg pkt{CmdType::NOTIFY, NoteType::TRANSFER_ROOM, ""};
+        send(msg.connfd, &pkt, 256, MSG_NOSIGNAL);
       }
+    }
+    // update every second
+    int ret = poll(fds.data(), fds.size(), 1000);
+    if (ret < 0) {
+      // Record to logger
+      break;
+    }
+    if (ret == 0)
+      continue;
+
+    RawPacket pkt_in, pkt_out;
+    for (int i = 0; i < fds.size(); ++i) {
+      auto &fd = fds.at(i);
+      if (!(fd.revents & (POLLIN | POLLHUP | POLLERR))) {
+        continue;
+      }
+
+      int valread = recv(fd.fd, &pkt_in, 256, MSG_PEEK);
+      if (valread == 0) {
+        // User leave
+        user_leave(i);
+        fds.erase(fds.begin() + i);
+        i--;
+        continue;
+      } else if (valread < 0) {
+        if (errno != EAGAIN && errno != EWOULDBLOCK) {
+          user_leave(i);
+        }
+        continue;
+      } else if (valread < 256) {
+        // packet fragmented read later
+        continue;
+      }
+
+      // start to read
+      valread = recv(fd.fd, &pkt_in, 256, 0);
+
+      bool is_broadcast_pkt = false;
+      if (pkt_in.cmd == CmdType::CHAT) {
+        is_broadcast_pkt = true;
+        chat_msg(fd.fd, &pkt_in, &pkt_out);
+      } else if (state.stage == GameStage::WAITING)
+        is_broadcast_pkt = preparing(fd.fd, &pkt_in, &pkt_out);
+      else if (state.stage == GameStage::END) {
+        // Notice that since thread hold one shared ptr to this obj
+        // there is no UAF problem with self destroying
+        close_room();
+        return;
+      } else {
+        is_broadcast_pkt = game(fd.fd, &pkt_in, &pkt_out);
+      }
+
+      if (pkt_out.cmd == CmdType::NO_MSG)
+        continue;
+      // start transitting
+      if (is_broadcast_pkt)
+        for (auto &x : fds)
+          send(x.fd, &pkt_out, 256, MSG_NOSIGNAL);
+      else
+        send(fd.fd, &pkt_out, 256, MSG_NOSIGNAL);
     }
   }
 }
 
-bool GameRoom::preparing(RawPacket *in, RawPacket *out) {
+std::shared_ptr<RoomSetting> GameRoom::get_config() { return config; }
+
+bool GameRoom::preparing(int fd, RawPacket *in, RawPacket *out) {
+  // 1. collecting ready status
+  // 2. tranfer room status
+  if (in->cmd == CmdType::ROOM_READY) {
+    int idx = get_user(fd);
+    if (idx < 0) {
+      // log
+      NoteMsg *t = (NoteMsg *)out;
+      t->cmd = CmdType::NOTIFY;
+      t->note = NoteType::PURE_TEXT;
+      strcpy(t->ctrl_msg, "Something went wrong.");
+      return false;
+    }
+
+    users[idx].money = config->money;
+    out->cmd = CmdType::NO_MSG;
+    bool all_prepared = true;
+    for (auto &x : users) {
+      all_prepared &= (x.money > 0);
+    }
+    if (!all_prepared)
+      return false;
+
+    state.stage = GameStage::BID_CHECK;
+
+    NoteMsg *t = (NoteMsg *)out;
+    t->cmd = CmdType::NOTIFY;
+    t->note = NoteType::GAME_START;
+
+  } else {
+    out->cmd = CmdType::ERROR_MSG;
+    return false;
+  }
+}
+
+bool GameRoom::game(int fd, RawPacket *in, RawPacket *out) {
   // TODO:
 }
 
-bool GameRoom::game(RawPacket *in, RawPacket *out) {
-  // TODO:
+void GameRoom::chat_msg(int fd, RawPacket *in, RawPacket *out) {
+  int user_idx = get_user(fd);
+  memcpy(out, in, 256);
+  ChatMsg *tmp = (ChatMsg *)out;
+  memcpy(tmp->name, users[user_idx].name, 50);
 }
 
-void GameRoom::chat_msg(RawPacket *in, RawPacket *out) { memcpy(out, in, 256); }
-
-void GameRoom::register_user(int fd, int user_no) {
-  users[user_no].fd = fd;
-  users[user_no].user_id = ctx_.lock()->session_mgr_->create_user_id();
-  ctx_.lock()->session_mgr_->reg_user(users[user_no].user_id,
-                                      shared_from_this());
+void GameRoom::register_user(int fd) {
+  users.push_back({});
+  users[users.size() - 1].fd = fd;
+  users[users.size() - 1].user_id = ctx_->session_mgr_->create_user_id();
+  ctx_->session_mgr_->reg_user(users[users.size() - 1].user_id,
+                               shared_from_this());
   users_size++;
 }
 
@@ -156,7 +219,7 @@ void GameRoom::user_leave(int idx) {
   if (state.stage == GameStage::WAITING) {
     int user_idx = get_user(fds.at(idx).fd);
     if (user_idx != -1) {
-      ctx_.lock()->session_mgr_->deregister_user(users[user_idx].user_id);
+      ctx_->session_mgr_->deregister_user(users[user_idx].user_id);
       users.erase(users.begin() + user_idx);
       users_size--;
     } else {
@@ -164,6 +227,9 @@ void GameRoom::user_leave(int idx) {
     }
   }
   // reove from fds
+  int user_idx = get_user(fds.at(idx).fd);
+  if (user_idx != -1)
+    users[user_idx].fd = -1;
   fds.erase(fds.begin() + idx);
 }
 
@@ -175,4 +241,18 @@ void GameRoom::arbitrary_close() {
       send(fd.fd, &pkt, 256, 0);
     close(fd.fd);
   }
+}
+
+void GameRoom::lock_queue() {
+  is_accepting.store(false);
+  // clear the reain item
+  while (!ev_qu_.is_empty()) {
+    auto x = ev_qu_.get();
+    if (x.ev == RoomEvent::NORMMAL_CONNECTION) {
+      ctx_->lobby_pool_->push_connection(x);
+    } else if (x.ev == RoomEvent::SHUTDOWN) {
+      arbitrary_close();
+    }
+  }
+  return;
 }

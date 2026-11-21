@@ -32,6 +32,9 @@ Testing/
 *.vcxproj.user
 *.sln
 
+# Clangd
+.clangd
+
 # Visual Studio Code (VS Code)
 .vscode/
 
