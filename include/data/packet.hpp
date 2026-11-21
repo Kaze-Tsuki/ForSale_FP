@@ -1,7 +1,7 @@
 #pragma once
 
 #include "command.hpp"
-#include "room.hpp"
+#include "status.hpp"
 #include <cstdint>
 
 #pragma pack(push, 1)
@@ -13,15 +13,15 @@ struct RawPacket {
 
 struct ChatMsg {
   CmdType cmd;
-  char user[55];
-  char content[200];
+  char name[50];
+  char content[205];
 };
 
 struct LoginMsg {
   CmdType cmd;
-  char uuid[50];
   char name[50];
-  char padding[155];
+  char uuid[38];
+  char padding[167];
 };
 
 struct NoteMsg {
@@ -32,6 +32,7 @@ struct NoteMsg {
 
 struct RoomMsg {
   CmdType cmd;
+  char;              // alignment
   uint16_t room_id;  // enter room
   char password[25]; // enter room
   // 105 B
@@ -39,4 +40,16 @@ struct RoomMsg {
   char padding[122];
 };
 
+struct BidMsg {
+  CmdType cmd;
+  char name[50];
+  int8_t money;
+  int8_t property;
+  int8_t bid_result;
+  char padding[202];
+};
+
 #pragma pack(pop)
+
+void toNetworkMsg(RawPacket *);
+void toHostMsg(RawPacket *);
