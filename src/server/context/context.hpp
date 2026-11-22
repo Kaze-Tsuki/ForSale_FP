@@ -40,6 +40,8 @@ public:
   void destroy_room(uint16_t room_id);
   void deregister_user(uint16_t uuid);
 
+  void stop_all();
+
   friend class ServerContext;
 };
 

@@ -1,21 +1,45 @@
 # Packet Definition
 
-## Universal Settings
+## Type Map 
 
-Each packet is 256 bytes long, defined as **UniversalPacket**
+| CmdType   | Packet    | Sender |
+|--------------- | --------------- | ------------- |
+| *   | RawPacket   | Both |
+| INFO   | InfoMsg   | Server |
+| ERROR_MSG   | InfoMsg   | Server |
+| CHAT | ChatMsg | Both |
+| CREATE_ROOM | RoomMsg | Client |
+| ENTER_ROOM | RoomMsg | Both |
+| LOGIN | LoginMsg | Both |
+| EXIT | RawPacket | Client |
+| LEAVE_ROOM | RawPacket | Client |
+| ROOM_READY | RawPacket | Client |
+| LIST_ROOM | RawPacket | Both |
 
-```cpp
-enum class CmdType: uint8_t {
-  LOGIN = 1,
-  CHAT = 11,
-  BID_PRICE = 12, // buy property 
-  BID_PROPERTY = 13, // sell property 
-  CREATE_ROOM = 21,
-  ENTER_ROOM = 22,
-  
-};
+## Detail
 
-struct UniversalPacket {
+### RoomMsg
 
-};
-```
+1. CmdType: CREATE_ROOM
+  - room_id, password: empty
+  - room_setting: fill
+
+2. CmdType: ENTER_ROOM
+  - room_setting: empty
+  - room_id, password: fill
+
+### ChatMsg
+
+- Server
+  - name: sender name 
+  - content: fill
+- Client
+  - name: empty
+  - content: fill
+
+### LoginMsg
+
+- Server
+  - uid: fill
+- Client
+  - name: fill

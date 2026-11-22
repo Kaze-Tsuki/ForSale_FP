@@ -13,7 +13,7 @@
 
 class LobbyPool;
 
-class Lobby : public Room {
+class Lobby : public Room, public std::enable_shared_from_this<Lobby> {
 private:
   int hold_connections;
   ServerContext *ctx_;
@@ -26,6 +26,8 @@ public:
   Lobby(ServerContext *);
   void run() override;
   int get_conn_amount();
+  void start() override;
+  void stop() override;
 };
 
 class LobbyPool {
@@ -36,6 +38,8 @@ private:
 
 public:
   LobbyPool(ServerContext *ctx);
+  ~LobbyPool();
   void push_connection(RoomComm);
   void notify_all(RoomComm);
+  void stop_all();
 };

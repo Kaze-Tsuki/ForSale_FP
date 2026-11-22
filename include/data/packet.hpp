@@ -32,12 +32,12 @@ struct NoteMsg {
 
 struct RoomMsg {
   CmdType cmd;
-  char;              // alignment
+  char : 8;          // alignment
   uint16_t room_id;  // enter room
   char password[25]; // enter room
   // 131 B
   RoomSetting room_set; // create room
-  char padding[96];
+  char padding[145];
 };
 
 struct BidMsg {

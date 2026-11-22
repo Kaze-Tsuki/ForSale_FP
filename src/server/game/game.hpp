@@ -40,6 +40,8 @@ private:
   void user_leave(int idx);
   void handle_rejoin(int fd, int uid);
 
+  void init_game();
+
   // Server forced to close
   void arbitrary_close();
 
@@ -60,6 +62,10 @@ public:
 
   // input loop
   void run() override;
+
+  // thread managing
+  void start() override;
+  void stop() override;
 };
 
 void GameRoomThreadFactory(int owner_fd, std::shared_ptr<RoomSetting>,

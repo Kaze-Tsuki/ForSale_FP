@@ -1,6 +1,5 @@
 #include "data/packet.hpp"
 #include "data/command.hpp"
-#include "data/room.hpp"
 #include <arpa/inet.h>
 #include <cstdint>
 #include <netinet/in.h>

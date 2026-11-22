@@ -17,6 +17,8 @@ class Room {
 protected:
   std::atomic<bool> is_accepting = true;
   EventQueue<RoomComm> ev_qu_;
+  std::atomic_bool running_{true};
+  std::thread worker_;
 
 public:
   bool push_event(RoomComm msg) {
@@ -25,5 +27,7 @@ public:
     ev_qu_.put(msg);
     return true;
   }
-  virtual void run();
+  virtual void run() = 0;
+  virtual void stop() = 0;
+  virtual void start() = 0;
 };

@@ -5,6 +5,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <ctime>
 #include <memory>
 #include <mutex>
@@ -44,7 +45,14 @@ uint16_t feistel_decode(uint16_t x, const uint8_t keys[4]) {
   return (static_cast<uint16_t>(L) << 8) | R;
 }
 
-SessionManager::SessionManager() : room_id_(0), user_id_(0) {}
+SessionManager::SessionManager() : room_id_(0), user_id_(0) {
+  printf("[SessionManager][init] finished\n");
+}
+
+SessionManager::~SessionManager() {
+  printf("[SessionManager][deconstruct] finished\n");
+  // TODO: race condition of global resource deconstruct first
+}
 
 uint16_t SessionManager::create_user_id() {
   static const uint8_t keys[4] = {0x1a, 0xb2, 0xf9, 0x55};
@@ -93,15 +101,25 @@ std::shared_ptr<GameRoom> SessionManager::get_room_by_rid(uint16_t rid) {
     return std::shared_ptr<GameRoom>{};
 }
 
+void SessionManager::stop_all() {
+  for (auto &x : game_room_record_) {
+    x.second->stop();
+  }
+}
+
 // Server Context
-ServerContext::ServerContext() : session_mgr_(), lobby_pool_() {}
+ServerContext::ServerContext()
+    : session_mgr_(std::make_shared<SessionManager>()),
+      lobby_pool_(std::make_shared<LobbyPool>(this)) {
+  printf("[ServerContext][init] finished\n");
+}
 
 ServerContext::~ServerContext() {
+  printf("[ServerContext][deconstruct] start\n");
   // broadcast shutdown
-  for (auto &x : session_mgr_->game_room_record_) {
-    x.second->ev_qu_.put({RoomEvent::SHUTDOWN});
-  }
-  lobby_pool_->notify_all({RoomEvent::SHUTDOWN});
+  session_mgr_->stop_all();
+  lobby_pool_->stop_all();
+  printf("[ServerContext][deconstruct] All clear\n");
 }
 
 std::shared_ptr<const std::vector<RoomInfoBrief>>

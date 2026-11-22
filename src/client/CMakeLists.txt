@@ -7,7 +7,7 @@ target_include_directories(
   client_app
   PRIVATE ${CMAKE_SOURCE_DIR}/include
 )
-target_precompile_headers(server_app PRIVATE
+target_precompile_headers(client_app PRIVATE
   <sys/socket.h>
   <netinet/in.h>
   <arpa/inet.h>

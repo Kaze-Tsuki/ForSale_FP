@@ -1,0 +1,9 @@
+CompileFlags:
+  Add: [-Wno-everything, -std=c++20] # 減少編譯器前端產生大量警告訊息的記憶體開銷
+
+Diagnostics:
+  UnusedIncludes: None    # 關閉未使用的標頭檔掃描（極度吃資源）
+  MissingIncludes: None   # 關閉遺漏標頭檔的全域搜尋
+
+Index:
+  Background: Skip        # 再次確保不對專案建立背景索引

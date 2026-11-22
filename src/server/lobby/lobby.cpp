@@ -3,6 +3,7 @@
 #include "../game/game.hpp"
 #include "data/command.hpp"
 #include "data/packet.hpp"
+#include "room.hpp"
 #include <atomic>
 #include <cstdio>
 #include <cstring>
@@ -11,13 +12,26 @@
 #include <string>
 #include <sys/socket.h>
 #include <thread>
+#include <unistd.h>
 
 LobbyPool::LobbyPool(ServerContext *ctx) : ctx_(ctx), push_counter(0) {
+  printf("[LobbyPool][init] start\n");
   for (int i = 0; i < LOBBY_THREAD_AMOUNT; i++) {
     auto lobby = std::make_shared<Lobby>(ctx);
     pool.push_back(lobby);
-    std::thread th{&Lobby::run, lobby};
-    th.detach();
+    lobby->start();
+  }
+  printf("[LobbyPool][init] end\n");
+}
+
+LobbyPool::~LobbyPool() {
+  stop_all();
+  printf("[LobbyPool][deconstruct] All thread closed\n");
+}
+
+void LobbyPool::stop_all() {
+  for (auto &l : pool) {
+    l->stop();
   }
 }
 
@@ -37,8 +51,23 @@ void LobbyPool::notify_all(RoomComm msg) {
 
 Lobby::Lobby(ServerContext *ctx) : ctx_(ctx) {}
 
+void Lobby::start() {
+  auto self = shared_from_this();
+  worker_ = std::thread([self]() { self->run(); });
+}
+
+void Lobby::stop() {
+  if (running_.exchange(false)) {
+    return;
+  }
+  if (worker_.joinable())
+    worker_.join();
+}
+
 void Lobby::run() {
-  // TODO:
+  // TODO: Log
+  // tmp log: printf
+  printf("[Lobby][thread] start\n");
   while (1) {
     if (!ev_qu_.is_empty()) {
       RoomComm msg = ev_qu_.get();
@@ -77,6 +106,8 @@ void Lobby::run() {
         i--;
         continue;
       }
+      if (pkt_out.cmd != CmdType::NO_MSG)
+        send(pollfd.fd, &pkt_out, 256, MSG_NOSIGNAL);
     }
   }
 }
@@ -129,10 +160,23 @@ bool Lobby::process_pkt(int fd, RawPacket *in, RawPacket *out) {
     uint16_t rid = ctx_->session_mgr_->create_room_id();
     auto room = std::make_shared<GameRoom>(
         rid, fd, std::make_shared<RoomSetting>(ro->room_set), ctx_);
-    std::thread th{&GameRoom::run, room};
     ctx_->session_mgr_->reg_room(rid, room);
-    th.detach();
+    room->start();
+
     return true;
   }
   // TODO: Rejoin room
+
+  // nothing to do
+  out->cmd = CmdType::NO_MSG;
+  return false;
+}
+
+void Lobby::arbitrary_close() {
+  RawPacket pkt{CmdType::SERVER_CLOSE};
+  for (auto pollfd : pollfds) {
+    send(pollfd.fd, &pkt, 256, MSG_NOSIGNAL);
+    close(pollfd.fd);
+  }
+  return;
 }
