@@ -24,8 +24,8 @@ void GameRoomThreadFactory(int owner_fd, std::shared_ptr<RoomSetting> rule,
   std::shared_ptr<GameRoom> gr =
       std::make_shared<GameRoom>(room_id, owner_fd, rule, ctx);
   ctx->session_mgr_->reg_room(room_id, gr);
-  std::thread t{&GameRoom::run, gr};
-  t.detach();
+
+  gr->start();
 }
 
 GameRoom::GameRoom(int room_id, int owner_fd, std::shared_ptr<RoomSetting> rule,
@@ -91,10 +91,7 @@ void GameRoom::run() {
   while (state.stage != GameStage::END && running_.load()) {
     while (!ev_qu_.is_empty()) {
       RoomComm msg = ev_qu_.get();
-      if (msg.ev == RoomEvent::SHUTDOWN) {
-        arbitrary_close();
-        return;
-      } else if (msg.ev == RoomEvent::NORMMAL_CONNECTION) {
+      if (msg.ev == RoomEvent::NORMMAL_CONNECTION) {
 
         if (users_size >= config->max_users) {
           ctx_->lobby_pool_->push_connection(msg);
@@ -155,6 +152,9 @@ void GameRoom::run() {
       } else if (valread < 0) {
         if (errno != EAGAIN && errno != EWOULDBLOCK) {
           user_leave(i);
+          i--;
+          if (fds.size() == 0)
+            return;
         }
         continue;
       } else if (valread < 256) {
@@ -284,9 +284,6 @@ void GameRoom::user_leave(int idx) {
   if (user_idx != -1)
     users[user_idx].fd = -1;
   fds.erase(fds.begin() + idx);
-
-  if (fds.size() == 0)
-    ev_qu_.put({RoomEvent::SHUTDOWN});
 }
 
 void GameRoom::arbitrary_close() {
@@ -306,8 +303,6 @@ void GameRoom::lock_queue() {
     auto x = ev_qu_.get();
     if (x.ev == RoomEvent::NORMMAL_CONNECTION) {
       ctx_->lobby_pool_->push_connection(x);
-    } else if (x.ev == RoomEvent::SHUTDOWN) {
-      arbitrary_close();
     }
   }
   return;

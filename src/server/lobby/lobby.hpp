@@ -20,11 +20,11 @@ private:
   std::vector<struct pollfd> pollfds;
 
   bool process_pkt(int fd, RawPacket *in, RawPacket *out);
-  void arbitrary_close();
+
+  void run() override;
 
 public:
   Lobby(ServerContext *);
-  void run() override;
   int get_conn_amount();
   void start() override;
   void stop() override;

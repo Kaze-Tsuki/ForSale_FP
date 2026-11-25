@@ -5,7 +5,7 @@
 
 #define MAX_BUFFER_SIZE 2
 
-enum class RoomEvent : int { NORMMAL_CONNECTION, REJOIN_CONNECTION, SHUTDOWN };
+enum class RoomEvent : int { NORMMAL_CONNECTION, REJOIN_CONNECTION };
 
 struct RoomComm {
   RoomEvent ev;
@@ -20,6 +20,8 @@ protected:
   std::atomic_bool running_{true};
   std::thread worker_;
 
+  virtual void run() = 0;
+
 public:
   bool push_event(RoomComm msg) {
     if (is_accepting.load() == false)
@@ -27,7 +29,6 @@ public:
     ev_qu_.put(msg);
     return true;
   }
-  virtual void run() = 0;
   virtual void stop() = 0;
   virtual void start() = 0;
 };
