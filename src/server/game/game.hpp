@@ -46,6 +46,9 @@ private:
   // Server forced to close
   void arbitrary_close();
 
+  // input loop
+  void run() override;
+
 public:
   std::atomic<bool> visible;
   // Setup game rule, init
@@ -60,9 +63,6 @@ public:
 
   // free memory
   ~GameRoom();
-
-  // input loop
-  void run() override;
 
   // thread managing
   void start() override;

@@ -71,13 +71,7 @@ void Lobby::run() {
   while (1) {
     if (!ev_qu_.is_empty()) {
       RoomComm msg = ev_qu_.get();
-      printf("[Lobby] event fd=%d type=%d\n", msg.connfd,
-             static_cast<int>(msg.ev));
-      fflush(stdout);
-      if (msg.ev == RoomEvent::SHUTDOWN) {
-        arbitrary_close();
-        return;
-      } else if (msg.ev == RoomEvent::NORMMAL_CONNECTION) {
+      if (msg.ev == RoomEvent::NORMMAL_CONNECTION) {
         pollfds.push_back(pollfd{msg.connfd, POLLIN, 0});
         printf("[Lobby] added fd=%d to lobby poll list (count=%zu)\n",
                msg.connfd, pollfds.size());
@@ -202,13 +196,4 @@ bool Lobby::process_pkt(int fd, RawPacket *in, RawPacket *out) {
   // nothing to do
   out->cmd = CmdType::NO_MSG;
   return false;
-}
-
-void Lobby::arbitrary_close() {
-  RawPacket pkt{CmdType::SERVER_CLOSE};
-  for (auto pollfd : pollfds) {
-    send(pollfd.fd, &pkt, 256, MSG_NOSIGNAL);
-    close(pollfd.fd);
-  }
-  return;
 }
