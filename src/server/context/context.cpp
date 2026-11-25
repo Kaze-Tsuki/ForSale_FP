@@ -102,8 +102,16 @@ std::shared_ptr<GameRoom> SessionManager::get_room_by_rid(uint16_t rid) {
 }
 
 void SessionManager::stop_all() {
-  for (auto &x : game_room_record_) {
-    x.second->stop();
+  std::vector<std::shared_ptr<GameRoom>> rooms;
+  {
+    std::shared_lock lock{room_rw_mtx};
+    rooms.reserve(game_room_record_.size());
+    for (const auto &entry : game_room_record_) {
+      rooms.push_back(entry.second);
+    }
+  }
+  for (const auto &room : rooms) {
+    room->stop();
   }
 }
 

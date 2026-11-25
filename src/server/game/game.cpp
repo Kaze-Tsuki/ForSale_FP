@@ -42,7 +42,11 @@ GameRoom::GameRoom(int room_id, int owner_fd, std::shared_ptr<RoomSetting> rule,
   visible.store(config->is_private == 0);
 }
 
-GameRoom::~GameRoom() { stop(); }
+GameRoom::~GameRoom() {
+  stop();
+  if (worker_.joinable())
+    worker_.detach();
+}
 
 void GameRoom::start() {
   printf("[GameRoom][start] room_id=%u owner_fd=%d\n", room_id, owner_fd_);
@@ -60,24 +64,26 @@ void GameRoom::start() {
 }
 
 void GameRoom::stop() {
-  if (running_.exchange(false)) {
-    return;
-  }
-  if (worker_.joinable()) {
+  running_.store(false);
+  if (worker_.joinable() &&
+      worker_.get_id() != std::this_thread::get_id()) {
     worker_.join();
   }
 }
 
-void GameRoom::close_room() {
+void GameRoom::close_room(bool do_wait_thread) {
   // Deregister from ctx
   // send back to server
-  stop();
+  if (do_wait_thread)
+    stop();
+  else
+    running_.store(false);
   for (int i = 0; i < users_size; i++) {
-    if (users[i].fd == 0)
-      continue;
     ctx_->session_mgr_->deregister_user(users[i].user_id);
-    ctx_->lobby_pool_->push_connection(
-        RoomComm{RoomEvent::NORMMAL_CONNECTION, users[i].fd});
+    if (users[i].fd > 0) {
+      ctx_->lobby_pool_->push_connection(
+          RoomComm{RoomEvent::NORMMAL_CONNECTION, users[i].fd});
+    }
   }
   // deregister itself by remove from map
   ctx_->session_mgr_->destroy_room(room_id);
@@ -155,15 +161,20 @@ void GameRoom::run() {
       if (valread == 0) {
         // User leave
         user_leave(i);
-        fds.erase(fds.begin() + i);
-        i--;
+        --i;
+        if (fds.empty()) {
+          state.stage = GameStage::END;
+          break;
+        }
         continue;
       } else if (valread < 0) {
         if (errno != EAGAIN && errno != EWOULDBLOCK) {
           user_leave(i);
-          i--;
-          if (fds.size() == 0)
-            return;
+          --i;
+          if (fds.empty()) {
+            state.stage = GameStage::END;
+            break;
+          }
         }
         continue;
       } else if (valread < 256) {
@@ -196,8 +207,10 @@ void GameRoom::run() {
         --i;
         ctx_->lobby_pool_->push_connection(
             RoomComm{RoomEvent::NORMMAL_CONNECTION, leaving_fd});
-        if (fds.empty())
-          ev_qu_.put({RoomEvent::SHUTDOWN});
+        if (fds.empty()) {
+          state.stage = GameStage::END;
+          break;
+        }
         continue;
       } else if (pkt_in.cmd == CmdType::CHAT) {
         is_broadcast_pkt = true;
@@ -208,7 +221,7 @@ void GameRoom::run() {
         // Notice that since thread hold one shared ptr to this obj
         // there is no UAF problem with self destroying
         // And close room should be handle call by game
-        close_room();
+        close_room(false);
         return;
       } else {
         is_broadcast_pkt = game(fd.fd, &pkt_in, &pkt_out);
@@ -224,6 +237,7 @@ void GameRoom::run() {
         send(fd.fd, &pkt_out, 256, MSG_NOSIGNAL);
     }
   }
+  close_room(false);
 }
 
 std::shared_ptr<RoomSetting> GameRoom::get_config() { return config; }

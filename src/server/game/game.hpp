@@ -56,7 +56,7 @@ public:
            ServerContext *ctx);
 
   // Game end, remove from context
-  void close_room();
+  void close_room(bool do_wait_thread = true);
 
   // get rule to check password
   std::shared_ptr<RoomSetting> get_config();
