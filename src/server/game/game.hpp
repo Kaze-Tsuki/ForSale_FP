@@ -19,12 +19,13 @@ class GameRoom : public Room, public std::enable_shared_from_this<GameRoom> {
 
 private:
   uint16_t room_id;
-  GameBoardState state;
+  GameBoardState state{};
   std::shared_ptr<RoomSetting> config;
   std::vector<GameUserState> users;
   uint8_t users_size;
   ServerContext *ctx_;
   std::vector<struct pollfd> fds;
+  int owner_fd_;
 
   // return val : need_broadcast
   bool preparing(int sender_fd, RawPacket *in, RawPacket *out);

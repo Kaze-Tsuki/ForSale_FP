@@ -43,3 +43,16 @@
   - uid: fill
 - Client
   - name: fill
+
+### LIST_ROOM response
+
+- `payload[0]`: number of room records
+- Remaining payload: packed `RoomInfoBrief` records, with `room_id` in network
+  byte order. Each record contains `room_id`, `min_users`, `max_users`,
+  `cur_users`, and `rounds`.
+
+### LEAVE_ROOM
+
+- Client sends an empty `RawPacket`.
+- Server returns the connection to the lobby and sends a `NOTIFY` packet with
+  `NoteType::TRANSFER_LOBBY`.

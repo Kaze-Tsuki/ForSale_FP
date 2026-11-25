@@ -1,4 +1,5 @@
 #include "lobby.hpp"
+#include <arpa/inet.h>
 #include "../context/context.hpp"
 #include "../game/game.hpp"
 #include "data/command.hpp"
@@ -65,20 +66,22 @@ void Lobby::stop() {
 }
 
 void Lobby::run() {
-  // TODO: Log
-  // tmp log: printf
   printf("[Lobby][thread] start\n");
+  fflush(stdout);
   while (1) {
     if (!ev_qu_.is_empty()) {
       RoomComm msg = ev_qu_.get();
+      printf("[Lobby] event fd=%d type=%d\n", msg.connfd,
+             static_cast<int>(msg.ev));
+      fflush(stdout);
       if (msg.ev == RoomEvent::SHUTDOWN) {
         arbitrary_close();
         return;
       } else if (msg.ev == RoomEvent::NORMMAL_CONNECTION) {
         pollfds.push_back(pollfd{msg.connfd, POLLIN, 0});
-
-        NoteMsg pkt{CmdType::NOTIFY, NoteType::TRANSFER_ROOM, ""};
-        send(msg.connfd, &pkt, 256, MSG_NOSIGNAL);
+        printf("[Lobby] added fd=%d to lobby poll list (count=%zu)\n",
+               msg.connfd, pollfds.size());
+        fflush(stdout);
       }
     }
     // update every second
@@ -93,6 +96,9 @@ void Lobby::run() {
     for (int i = 0; i < pollfds.size(); ++i) {
       auto &pollfd = pollfds[i];
       int valread = recv(pollfd.fd, &pkt_in, 256, MSG_NOSIGNAL);
+      printf("[Lobby] recv fd=%d bytes=%d cmd=%u\n", pollfd.fd, valread,
+             static_cast<unsigned>(pkt_in.cmd));
+      fflush(stdout);
       if (valread == 0) {
         // user close
         pollfds.erase(pollfds.begin() + i);
@@ -123,17 +129,21 @@ bool Lobby::process_pkt(int fd, RawPacket *in, RawPacket *out) {
   // find
   if (in->cmd == CmdType::LIST_ROOM) {
     auto data = ctx_->get_room_info();
+    memset(out, 0, sizeof(*out));
     out->cmd = CmdType::LIST_ROOM;
-    char *str = out->payload, *start = str;
-
-    for (const auto &x : *data) {
-      int w_in = sprintf(str, "%5d %3d %3d %3d %3d\n", x.room_id, x.cur_users,
-                         x.min_users, x.max_users, x.rounds);
-      str += w_in;
-      if (str - start > 252 - 23)
+    constexpr size_t max_rooms = (sizeof(out->payload) - 1) /
+                                 sizeof(RoomInfoBrief);
+    uint8_t count = 0;
+    for (const auto &room : *data) {
+      if (count == max_rooms)
         break;
+      RoomInfoBrief packed = room;
+      packed.room_id = htons(packed.room_id);
+      memcpy(out->payload + 1 + count * sizeof(packed), &packed,
+             sizeof(packed));
+      ++count;
     }
-    send(fd, out, 256, MSG_NOSIGNAL);
+    out->payload[0] = static_cast<char>(count);
     return false;
   } else if (in->cmd == CmdType::ENTER_ROOM) {
     toHostMsg(in);
@@ -156,12 +166,34 @@ bool Lobby::process_pkt(int fd, RawPacket *in, RawPacket *out) {
 
   } else if (in->cmd == CmdType::CREATE_ROOM) {
     RoomMsg *ro = (RoomMsg *)in;
+    printf("[Lobby] CREATE_ROOM from fd=%d; min=%u max=%u rounds=%u money=%u\n",
+           fd, ro->room_set.min_users, ro->room_set.max_users,
+           ro->room_set.rounds, ro->room_set.money);
+    fflush(stdout);
     // Create a room /w thread
     uint16_t rid = ctx_->session_mgr_->create_room_id();
+    printf("[Lobby] creating room_id=%u\n", rid);
+    fflush(stdout);
+    auto rule = std::make_shared<RoomSetting>(ro->room_set);
     auto room = std::make_shared<GameRoom>(
-        rid, fd, std::make_shared<RoomSetting>(ro->room_set), ctx_);
+        rid, fd, rule, ctx_);
+    printf("[Lobby] registering room_id=%u\n", rid);
+    fflush(stdout);
     ctx_->session_mgr_->reg_room(rid, room);
+    printf("[Lobby] starting room_id=%u fd=%d\n", rid, fd);
+    fflush(stdout);
     room->start();
+    printf("[Lobby] room_id=%u started; sending transfer packets\n", rid);
+    fflush(stdout);
+
+    NoteMsg transfer{CmdType::NOTIFY, NoteType::TRANSFER_ROOM, ""};
+    send(fd, &transfer, 256, MSG_NOSIGNAL);
+
+    RoomMsg entered{};
+    entered.cmd = CmdType::ENTER_ROOM;
+    entered.room_id = htons(rid);
+    entered.room_set = *rule;
+    send(fd, &entered, 256, MSG_NOSIGNAL);
 
     return true;
   }

@@ -1,6 +1,9 @@
 add_executable(
   client_app
   client_main.cpp
+  client_config.cpp
+  client_protocol.cpp
+  client_ui.cpp
 )
 
 target_include_directories(
@@ -14,5 +17,5 @@ target_precompile_headers(client_app PRIVATE
 )
 
 
-target_link_libraries(client_app PRIVATE logger ${CURSES_LIBRARIES})
+target_link_libraries(client_app PRIVATE data ${CURSES_LIBRARIES})
 target_include_directories(client_app PRIVATE ${CURSES_INCLUDE_DIRS})

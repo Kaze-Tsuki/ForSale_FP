@@ -30,26 +30,33 @@ void GameRoomThreadFactory(int owner_fd, std::shared_ptr<RoomSetting> rule,
 
 GameRoom::GameRoom(int room_id, int owner_fd, std::shared_ptr<RoomSetting> rule,
                    ServerContext *ctx)
-    : config(rule), ctx_(ctx), room_id(room_id) {
+    : config(rule), ctx_(ctx), room_id(room_id), owner_fd_(owner_fd) {
   // Room reg is done by lobby
+  printf("[GameRoom][construct] room_id=%d owner_fd=%d\n", room_id, owner_fd);
+  fflush(stdout);
 
   users.reserve(rule->max_users);
 
   users_size = 0;
-  register_user(owner_fd);
 
-  if (config->is_private || config->password[0] == '\0') {
-    visible.store(false);
-  } else {
-    visible.store(true);
-  }
+  visible.store(config->is_private == 0);
 }
 
 GameRoom::~GameRoom() { stop(); }
 
 void GameRoom::start() {
+  printf("[GameRoom][start] room_id=%u owner_fd=%d\n", room_id, owner_fd_);
+  fflush(stdout);
   auto self = shared_from_this();
+  printf("[GameRoom][start] shared_from_this ok\n");
+  fflush(stdout);
+  register_user(owner_fd_);
+  fds.push_back(pollfd{owner_fd_, POLLIN, 0});
+  printf("[GameRoom][start] owner registered; poll fd=%d\n", owner_fd_);
+  fflush(stdout);
   worker_ = std::thread([self]() { self->run(); });
+  printf("[GameRoom][start] worker thread launched\n");
+  fflush(stdout);
 }
 
 void GameRoom::stop() {
@@ -87,10 +94,15 @@ void GameRoom::handle_rejoin(int fd, int uid) {
 
 void GameRoom::run() {
   // handle fds & event queue events
+  printf("[GameRoom][run] room_id=%u enter run loop\n", room_id);
+  fflush(stdout);
 
   while (state.stage != GameStage::END && running_.load()) {
     while (!ev_qu_.is_empty()) {
       RoomComm msg = ev_qu_.get();
+      printf("[GameRoom][run] room_id=%u event fd=%d type=%d\n", room_id,
+             msg.connfd, static_cast<int>(msg.ev));
+      fflush(stdout);
       if (msg.ev == RoomEvent::SHUTDOWN) {
         arbitrary_close();
         return;
@@ -164,9 +176,33 @@ void GameRoom::run() {
 
       // start to read
       valread = recv(fd.fd, &pkt_in, 256, 0);
+      printf("[GameRoom][run] room_id=%u recv fd=%d bytes=%d cmd=%u\n",
+             room_id, fd.fd, valread, static_cast<unsigned>(pkt_in.cmd));
+      fflush(stdout);
 
       bool is_broadcast_pkt = false;
-      if (pkt_in.cmd == CmdType::CHAT) {
+      if (pkt_in.cmd == CmdType::LEAVE_ROOM) {
+        const int leaving_fd = fd.fd;
+        const int user_idx = get_user(leaving_fd);
+        if (user_idx >= 0) {
+          ctx_->session_mgr_->deregister_user(users[user_idx].user_id);
+          users.erase(users.begin() + user_idx);
+          --users_size;
+        }
+
+        NoteMsg transfer{};
+        transfer.cmd = CmdType::NOTIFY;
+        transfer.note = NoteType::TRANSFER_LOBBY;
+        send(leaving_fd, &transfer, sizeof(transfer), MSG_NOSIGNAL);
+
+        fds.erase(fds.begin() + i);
+        --i;
+        ctx_->lobby_pool_->push_connection(
+            RoomComm{RoomEvent::NORMMAL_CONNECTION, leaving_fd});
+        if (fds.empty())
+          ev_qu_.put({RoomEvent::SHUTDOWN});
+        continue;
+      } else if (pkt_in.cmd == CmdType::CHAT) {
         is_broadcast_pkt = true;
         chat_msg(fd.fd, &pkt_in, &pkt_out);
       } else if (state.stage == GameStage::WAITING)
@@ -251,12 +287,21 @@ void GameRoom::chat_msg(int fd, RawPacket *in, RawPacket *out) {
 }
 
 void GameRoom::register_user(int fd) {
+  printf("[GameRoom][register_user] before register fd=%d room_id=%u users=%u\n",
+         fd, room_id, users_size);
+  fflush(stdout);
   users.push_back({});
   users[users.size() - 1].fd = fd;
   users[users.size() - 1].user_id = ctx_->session_mgr_->create_user_id();
+  printf("[GameRoom][register_user] created uid=%u fd=%d\n",
+         users[users.size() - 1].user_id, fd);
+  fflush(stdout);
   ctx_->session_mgr_->reg_user(users[users.size() - 1].user_id,
                                shared_from_this());
   users_size++;
+  printf("[GameRoom][register_user] registered uid=%u; users=%u\n",
+         users[users.size() - 1].user_id, users_size);
+  fflush(stdout);
 }
 
 int16_t GameRoom::get_user(int fd) {

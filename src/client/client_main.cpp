@@ -1,54 +1,274 @@
-// network headers
-#include <arpa/inet.h>
-#include <cstdlib>
-#include <netinet/in.h>
-#include <sys/socket.h>
-// poll
-#include <sys/eventfd.h>
-#include <sys/poll.h>
+#include "client_config.hpp"
+#include "client_protocol.hpp"
+#include "client_ui.hpp"
+#include "data/command.hpp"
+#include "data/packet.hpp"
 
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
-int connectServer(const char *, int);
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
 
-int main(int args, char **argv) {
-  if (args < 3) {
-    printf("Not enough parameters given\n");
-    return -1;
-  }
-  int port_number;
-  char *server_ip;
-  server_ip = argv[1];
-  port_number = atoi(argv[2]);
-
-  printf("Server ip: %s\nServer port: %d\n", server_ip, port_number);
-
-  int connfd = connectServer(server_ip, port_number);
-}
-
-int connectServer(const char *ip, int port) {
-  int fd;
-  struct sockaddr_in server_sock;
-  if ((fd = socket(AF_INET, SOCK_STREAM, 0)) < 0) {
-    printf("Socket register fail\n");
+int main(int argc, char **argv) {
+  if (argc < 3 || argc > 4) {
+    std::fprintf(stderr,
+                 "Usage: %s <server-ip> <port> [config-file]\n",
+                 argv[0]);
     return -1;
   }
 
-  memset(&server_sock, 0, sizeof(server_sock));
-  server_sock.sin_port = htons(port);
-  server_sock.sin_family = AF_INET;
+  const auto config_file = resolve_config_path(argc, argv);
+  SavedConfig config;
+  if (!load_config(config, config_file))
+    return -1;
+  std::printf("Loaded config: %s\n", config_file.c_str());
 
-  if (inet_pton(AF_INET, ip, &server_sock.sin_addr) <= 0) {
-    printf("Invalid IP\n");
-    exit(-1);
+  int port = std::atoi(argv[2]);
+  int fd = connect_server(argv[1], port);
+  if (fd < 0)
+    return -1;
+
+  ClientStage stage = ClientStage::LOBBY;
+  uint16_t room_id = 0;
+  bool running = true;
+
+  std::printf("Connected to %s:%d\n", argv[1], port);
+  std::printf("Name: %s\n", config.name.c_str());
+  print_lobby_menu();
+  print_prompt(stage);
+
+  while (running) {
+    pollfd fds[] = {{fd, POLLIN, 0}, {STDIN_FILENO, POLLIN, 0}};
+    int ready = poll(fds, 2, -1);
+    if (ready < 0) {
+      if (errno == EINTR)
+        continue;
+      perror("poll");
+      break;
+    }
+
+    if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
+      RawPacket packet{};
+      ssize_t received = recv(fd, &packet, sizeof(packet), 0);
+      if (received == 0) {
+        std::puts("Disconnected from server.");
+        break;
+      }
+      if (received < 0) {
+        if (errno == EINTR || errno == EAGAIN)
+          continue;
+        perror("recv");
+        break;
+      }
+      if (received == static_cast<ssize_t>(sizeof(packet))) {
+        std::printf("\r\n");
+        handle_packet(packet, stage, room_id, config, config_file);
+        print_prompt(stage);
+      }
+    }
+
+    if (fds[1].revents & POLLIN) {
+      std::string line = read_line("");
+      if (line.empty()) {
+        print_prompt(stage);
+        continue;
+      }
+      std::size_t split = line.find_first_of(" \t");
+      std::string command = line.substr(0, split);
+      std::string argument =
+          split == std::string::npos ? "" : line.substr(split + 1);
+
+      if (command == "quit" || command == "exit") {
+        RawPacket packet{};
+        packet.cmd = CmdType::EXIT;
+        send_packet(fd, &packet);
+        running = false;
+      } else if (command == "list") {
+        RawPacket packet{};
+        packet.cmd = CmdType::LIST_ROOM;
+        send_packet(fd, &packet);
+      } else if (command == "join" || command == "enter") {
+        if (stage != ClientStage::LOBBY) {
+          std::puts("You must leave the room before joining another room.");
+        } else {
+          char *end = nullptr;
+          unsigned long id = std::strtoul(argument.c_str(), &end, 10);
+          if (end == argument.c_str() || *end != '\0' || id > 65535) {
+            std::puts("Usage: join <room-id>");
+          } else {
+            RoomMsg packet{};
+            packet.cmd = CmdType::ENTER_ROOM;
+            packet.room_id = htons(static_cast<uint16_t>(id));
+            const std::string &password = config.settings.front().password;
+            std::snprintf(packet.password, sizeof(packet.password), "%s",
+                          password.c_str());
+            send_packet(fd, &packet);
+            send_login(fd, config);
+          }
+        }
+      } else if (command == "create") {
+        if (stage != ClientStage::LOBBY) {
+          std::puts("You must leave the room before creating one.");
+        } else {
+          char *end = nullptr;
+          long profile_number =
+              argument.empty() ? 1 : std::strtol(argument.c_str(), &end, 10);
+          if ((!argument.empty() &&
+               (end == argument.c_str() || *end != '\0')) ||
+              profile_number < 1 ||
+              static_cast<std::size_t>(profile_number) >
+                  config.settings.size()) {
+            std::printf("Usage: create <setting-number> (1-%zu)\n",
+                        config.settings.size());
+          } else {
+            RoomMsg packet{};
+            packet.cmd = CmdType::CREATE_ROOM;
+            packet.room_set =
+                make_room_setting(config.settings[profile_number - 1]);
+            toNetworkMsg(reinterpret_cast<RawPacket *>(&packet));
+            if (send_packet(fd, &packet)) {
+              std::printf("Creating room using setting %ld.\n",
+                          profile_number);
+              send_login(fd, config);
+            } else {
+              std::puts("Failed to send create-room request.");
+            }
+          }
+        }
+      } else if (command == "chat") {
+        if (stage == ClientStage::LOBBY) {
+          std::puts("Chat is available only in a room.");
+        } else if (argument.empty()) {
+          std::puts("Usage: chat <message>");
+        } else {
+          send_chat(fd, argument);
+        }
+      } else if (command == "ready") {
+        if (stage == ClientStage::LOBBY) {
+          std::puts("Ready is available only in a room.");
+        } else {
+          RawPacket packet{};
+          packet.cmd = CmdType::ROOM_READY;
+          send_packet(fd, &packet);
+        }
+      } else if (command == "leave") {
+        if (stage == ClientStage::LOBBY) {
+          std::puts("You are not in a room.");
+        } else {
+          RawPacket packet{};
+          packet.cmd = CmdType::LEAVE_ROOM;
+          if (send_packet(fd, &packet))
+            std::puts("Leaving room...");
+          else
+            std::puts("Failed to send leave request.");
+        }
+      } else if (command == "bid") {
+        if (stage != ClientStage::GAME) {
+          std::puts("Bidding is available only during a game.");
+        } else {
+          char *end = nullptr;
+          long money = std::strtol(argument.c_str(), &end, 10);
+          while (*end == ' ')
+            ++end;
+          char *property_end = nullptr;
+          long property = std::strtol(end, &property_end, 10);
+          if (end == argument.c_str() || property_end == end ||
+              money < -128 || money > 127 || property < -128 ||
+              property > 127) {
+            std::puts("Usage: bid <price> <property>");
+          } else {
+            BidMsg packet{};
+            packet.cmd = CmdType::BID_PRICE;
+            packet.money = static_cast<int8_t>(money);
+            packet.property = static_cast<int8_t>(property);
+            packet.bid_result = 0;
+            send_packet(fd, &packet);
+          }
+        }
+      } else if (command == "settings") {
+        print_settings(config);
+      } else if (command == "config") {
+        char *end = nullptr;
+        long profile_number =
+            argument.empty() ? 1 : std::strtol(argument.c_str(), &end, 10);
+        if ((!argument.empty() &&
+             (end == argument.c_str() || *end != '\0')) ||
+            profile_number < 1 || profile_number > 32) {
+          std::puts("Usage: config [setting-number] (1-32)");
+        } else {
+          if (static_cast<std::size_t>(profile_number) >
+              config.settings.size())
+            config.settings.resize(profile_number);
+
+          std::string name_prompt = "Player name [" + config.name + "]: ";
+          std::string name = read_line(name_prompt.c_str());
+          if (!name.empty())
+            config.name = name;
+
+          auto &setting = config.settings[profile_number - 1];
+          char prompt[128];
+          std::snprintf(prompt, sizeof(prompt),
+                        "Setting %ld minimum users [%u]: ", profile_number,
+                        static_cast<unsigned>(setting.min_users));
+          setting.min_users = read_byte(prompt, setting.min_users);
+          std::snprintf(prompt, sizeof(prompt),
+                        "Setting %ld maximum users [%u]: ", profile_number,
+                        static_cast<unsigned>(setting.max_users));
+          setting.max_users = read_byte(prompt, setting.max_users);
+          std::snprintf(prompt, sizeof(prompt), "Rounds [%u]: ",
+                        static_cast<unsigned>(setting.rounds));
+          setting.rounds = read_byte(prompt, setting.rounds);
+          std::snprintf(prompt, sizeof(prompt), "Bid target diff [%u]: ",
+                        static_cast<unsigned>(setting.bid_diff));
+          setting.bid_diff = read_byte(prompt, setting.bid_diff);
+          std::snprintf(prompt, sizeof(prompt), "Starting money [%u]: ",
+                        static_cast<unsigned>(setting.money));
+          setting.money = read_byte(prompt, setting.money);
+          std::snprintf(prompt, sizeof(prompt), "Private room? (0/1) [%u]: ",
+                        static_cast<unsigned>(setting.is_private));
+          int is_private = read_int(prompt, setting.is_private);
+          if (is_private == 0 || is_private == 1)
+            setting.is_private = static_cast<uint8_t>(is_private);
+          else
+            std::puts("Expected 0 or 1; keeping the previous value.");
+          if (setting.is_private) {
+            std::string password_prompt =
+                "Room password [" + setting.password + "]: ";
+            std::string password = read_line(password_prompt.c_str());
+            if (!password.empty())
+              setting.password = password;
+          } else {
+            setting.password.clear();
+          }
+
+          if (save_config(config, config_file)) {
+            std::printf("Saved setting %ld to %s\n", profile_number,
+                        config_file.c_str());
+            if (stage != ClientStage::LOBBY)
+              send_login(fd, config);
+          }
+        }
+      } else if (command == "help") {
+        if (stage == ClientStage::LOBBY)
+          print_lobby_menu();
+        else if (stage == ClientStage::ROOM)
+          print_room_menu();
+        else
+          print_game_menu();
+      } else {
+        std::puts("Unknown command. Type 'help' for commands.");
+      }
+      if (running)
+        print_prompt(stage);
+    }
   }
 
-  if (connect(fd, (struct sockaddr *)&server_sock, sizeof(server_sock)) < 0) {
-    printf("Cannot connect to server\n");
-    exit(-1);
-  }
-  return fd;
+  close(fd);
+  return 0;
 }
