@@ -47,8 +47,8 @@ public:
 
 class ServerContext : std::enable_shared_from_this<ServerContext> {
 private:
-  std::atomic<std::shared_ptr<const std::vector<RoomInfoBrief>>>
-      cached_room_list_;
+  mutable std::mutex cache_mtx_;
+  std::shared_ptr<const std::vector<RoomInfoBrief>> cached_room_list_;
   std::mutex update_mtx_;
   std::atomic<std::chrono::steady_clock::duration> last_update_ns_{};
 

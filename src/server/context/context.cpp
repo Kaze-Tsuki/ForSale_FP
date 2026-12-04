@@ -10,7 +10,6 @@
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
-#include <stdatomic.h>
 #include <unordered_map>
 #include <vector>
 
@@ -136,9 +135,15 @@ ServerContext::get_room_info() {
   auto now_ns = steady_clock::now().time_since_epoch();
   auto last_ns = last_update_ns_.load(std::memory_order_acquire);
 
+  auto read_cache =
+      [this]() -> std::shared_ptr<const std::vector<RoomInfoBrief>> {
+    std::lock_guard<std::mutex> lock(cache_mtx_);
+    return cached_room_list_;
+  };
+
   // fast path
   if (now_ns - last_ns < seconds(1)) {
-    return cached_room_list_.load();
+    return read_cache();
   }
 
   // slow path
@@ -146,7 +151,7 @@ ServerContext::get_room_info() {
   now_ns = steady_clock::now().time_since_epoch();
   // backup slow path
   if (now_ns - last_update_ns_.load(std::memory_order_relaxed) < seconds(1)) {
-    return cached_room_list_.load();
+    return read_cache();
   }
 
   auto tmp = std::make_shared<std::vector<RoomInfoBrief>>();
@@ -169,10 +174,13 @@ ServerContext::get_room_info() {
     }
   }
 
-  cached_room_list_.store(
-      std::shared_ptr<const std::vector<RoomInfoBrief>>(tmp));
+  std::shared_ptr<const std::vector<RoomInfoBrief>> result = tmp;
+  {
+    std::lock_guard<std::mutex> lock(cache_mtx_);
+    cached_room_list_ = result;
+  }
   last_update_ns_.store(steady_clock::now().time_since_epoch(),
                         std::memory_order_release);
 
-  return tmp;
+  return result;
 }
