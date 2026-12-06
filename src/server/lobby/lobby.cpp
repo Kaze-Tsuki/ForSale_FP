@@ -1,10 +1,10 @@
 #include "lobby.hpp"
-#include <arpa/inet.h>
 #include "../context/context.hpp"
 #include "../game/game.hpp"
 #include "data/command.hpp"
 #include "data/packet.hpp"
 #include "room.hpp"
+#include <arpa/inet.h>
 #include <atomic>
 #include <cstdio>
 #include <cstring>
@@ -125,8 +125,8 @@ bool Lobby::process_pkt(int fd, RawPacket *in, RawPacket *out) {
     auto data = ctx_->get_room_info();
     memset(out, 0, sizeof(*out));
     out->cmd = CmdType::LIST_ROOM;
-    constexpr size_t max_rooms = (sizeof(out->payload) - 1) /
-                                 sizeof(RoomInfoBrief);
+    constexpr size_t max_rooms =
+        (sizeof(out->payload) - 1) / sizeof(RoomInfoBrief);
     uint8_t count = 0;
     for (const auto &room : *data) {
       if (count == max_rooms)
@@ -160,35 +160,36 @@ bool Lobby::process_pkt(int fd, RawPacket *in, RawPacket *out) {
 
   } else if (in->cmd == CmdType::CREATE_ROOM) {
     RoomMsg *ro = (RoomMsg *)in;
+
     printf("[Lobby] CREATE_ROOM from fd=%d; min=%u max=%u rounds=%u money=%u\n",
            fd, ro->room_set.min_users, ro->room_set.max_users,
            ro->room_set.rounds, ro->room_set.money);
     fflush(stdout);
-    // Create a room /w thread
+
+    // get room id
     uint16_t rid = ctx_->session_mgr_->create_room_id();
     printf("[Lobby] creating room_id=%u\n", rid);
     fflush(stdout);
+
+    // create a room
     auto rule = std::make_shared<RoomSetting>(ro->room_set);
-    auto room = std::make_shared<GameRoom>(
-        rid, fd, rule, ctx_);
+    auto room = std::make_shared<GameRoom>(rid, rule, ctx_);
     printf("[Lobby] registering room_id=%u\n", rid);
     fflush(stdout);
+
     ctx_->session_mgr_->reg_room(rid, room);
     printf("[Lobby] starting room_id=%u fd=%d\n", rid, fd);
     fflush(stdout);
+
+    // create a game room thread
     room->start();
     printf("[Lobby] room_id=%u started; sending transfer packets\n", rid);
     fflush(stdout);
 
-    NoteMsg transfer{CmdType::NOTIFY, NoteType::TRANSFER_ROOM, ""};
-    send(fd, &transfer, 256, MSG_NOSIGNAL);
+    // push the first user
+    bool success = room->push_event({RoomEvent::NORMMAL_CONNECTION, fd});
 
-    RoomMsg entered{};
-    entered.cmd = CmdType::ENTER_ROOM;
-    entered.room_id = htons(rid);
-    entered.room_set = *rule;
-    send(fd, &entered, 256, MSG_NOSIGNAL);
-
+    // remove the user from lobby
     return true;
   }
   // TODO: Rejoin room

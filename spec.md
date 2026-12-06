@@ -48,16 +48,16 @@ Nothing done here
 Data that should be stored persistant
 
 [x] User previous game token
-[x] User config (name, room setting)
+[o] User config (name, room setting)
 [x] (Depends on Logger) Log the latest run in detail, and write it to logs
 
 ### Lobby
 
-[x] Connect to server
-[x] Basic commands
+[o] Connect to server
+[o] Basic commands
 [x] Rejoin option (impl after server adds it)
-[x] Game rule
-[x] Config name or roomm setting (ref [Local Data](#local-data))
+[o] Game rule
+[o] Config name or room setting (ref [Local Data](#local-data))
 
 ### Room
 

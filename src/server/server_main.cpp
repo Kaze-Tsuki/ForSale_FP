@@ -28,7 +28,6 @@ int main() {
   int server_fd;
   ssize_t valread;
   struct sockaddr_in address;
-  int opt = 1;
   socklen_t addrlen = sizeof(address);
 
   if ((server_fd = socket(AF_INET, SOCK_STREAM, 0)) < 0) {
@@ -40,6 +39,13 @@ int main() {
   address.sin_family = AF_INET;
   address.sin_addr.s_addr = INADDR_ANY;
   address.sin_port = htons(PORT);
+
+  int opt = 1;
+  if (setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt)) < 0) {
+    perror("setsockopt(SO_REUSEADDR) failed");
+    close(server_fd);
+    exit(1);
+  }
 
   if (bind(server_fd, (struct sockaddr *)&address, sizeof(address)) < 0) {
     perror("bind error");

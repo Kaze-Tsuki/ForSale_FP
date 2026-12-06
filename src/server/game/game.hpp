@@ -22,10 +22,8 @@ private:
   GameBoardState state{};
   std::shared_ptr<RoomSetting> config;
   std::vector<GameUserState> users;
-  uint8_t users_size;
   ServerContext *ctx_;
   std::vector<struct pollfd> fds;
-  int owner_fd_;
 
   // return val : need_broadcast
   bool preparing(int sender_fd, RawPacket *in, RawPacket *out);
@@ -52,8 +50,7 @@ private:
 public:
   std::atomic<bool> visible;
   // Setup game rule, init
-  GameRoom(int room_id, int owner_fd, std::shared_ptr<RoomSetting> rule,
-           ServerContext *ctx);
+  GameRoom(int room_id, std::shared_ptr<RoomSetting> rule, ServerContext *ctx);
 
   // Game end, remove from context
   void close_room(bool do_wait_thread = true);

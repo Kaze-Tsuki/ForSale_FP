@@ -4,6 +4,7 @@
 #include "data/packet.hpp"
 #include "data/status.hpp"
 #include "room.hpp"
+#include <arpa/inet.h>
 #include <atomic>
 #include <cerrno>
 #include <cstdio>
@@ -18,26 +19,58 @@
 #include <unistd.h>
 #include <vector>
 
-void GameRoomThreadFactory(int owner_fd, std::shared_ptr<RoomSetting> rule,
+namespace {
+// local helpers
+void send_rule(int fd, std::shared_ptr<RoomSetting> rule, uint16_t r_id) {
+  RoomMsg pkt;
+  pkt.cmd = CmdType::ENTER_ROOM;
+  pkt.room_set = *rule;
+  pkt.room_id = r_id;
+  toNetworkMsg((RawPacket *)&pkt);
+  send(fd, &pkt, 256, MSG_NOSIGNAL);
+}
+void send_transfer_room(int fd) {
+  NoteMsg pkt{CmdType::NOTIFY, NoteType::TRANSFER_ROOM, ""};
+  send(fd, &pkt, 256, MSG_NOSIGNAL);
+}
+// return if game stage startable
+bool create_ready_msg(NoteMsg *pkt, int ready_users, int all_users,
+                      int user_low_nound) {
+  pkt->cmd = CmdType::NOTIFY;
+  pkt->note = NoteType::PURE_TEXT;
+  char *str = pkt->ctrl_msg;
+  str +=
+      sprintf(pkt->ctrl_msg, "User prepared: %d/%d\n", ready_users, all_users);
+  if (ready_users < all_users) {
+    sprintf(str, "Wait for other players to ready\n");
+  } else if (ready_users == all_users && all_users < user_low_nound) {
+    sprintf(str, "Not enough player to start the game\n");
+  } else if (ready_users == all_users && all_users == user_low_nound) {
+    // all done
+    sprintf(str, "All players are ready, starting game\n");
+    return true;
+  }
+  return false;
+}
+}; // namespace
+
+void GameRoomThreadFactory(int first_user_fd, std::shared_ptr<RoomSetting> rule,
                            ServerContext *ctx) {
   uint16_t room_id = ctx->session_mgr_->create_room_id();
-  std::shared_ptr<GameRoom> gr =
-      std::make_shared<GameRoom>(room_id, owner_fd, rule, ctx);
+  std::shared_ptr<GameRoom> gr = std::make_shared<GameRoom>(room_id, rule, ctx);
   ctx->session_mgr_->reg_room(room_id, gr);
 
   gr->start();
 }
 
-GameRoom::GameRoom(int room_id, int owner_fd, std::shared_ptr<RoomSetting> rule,
+GameRoom::GameRoom(int room_id, std::shared_ptr<RoomSetting> rule,
                    ServerContext *ctx)
-    : config(rule), ctx_(ctx), room_id(room_id), owner_fd_(owner_fd) {
+    : config(rule), ctx_(ctx), room_id(room_id) {
   // Room reg is done by lobby
-  printf("[GameRoom][construct] room_id=%d owner_fd=%d\n", room_id, owner_fd);
+  printf("[GameRoom][construct] room_id=%d\n", room_id);
   fflush(stdout);
 
   users.reserve(rule->max_users);
-
-  users_size = 0;
 
   visible.store(config->is_private == 0);
 }
@@ -49,15 +82,13 @@ GameRoom::~GameRoom() {
 }
 
 void GameRoom::start() {
-  printf("[GameRoom][start] room_id=%u owner_fd=%d\n", room_id, owner_fd_);
+  printf("[GameRoom][start] room_id=%u\n", room_id);
   fflush(stdout);
   auto self = shared_from_this();
   printf("[GameRoom][start] shared_from_this ok\n");
   fflush(stdout);
-  register_user(owner_fd_);
-  fds.push_back(pollfd{owner_fd_, POLLIN, 0});
-  printf("[GameRoom][start] owner registered; poll fd=%d\n", owner_fd_);
-  fflush(stdout);
+
+  // create thread worker
   worker_ = std::thread([self]() { self->run(); });
   printf("[GameRoom][start] worker thread launched\n");
   fflush(stdout);
@@ -65,8 +96,7 @@ void GameRoom::start() {
 
 void GameRoom::stop() {
   running_.store(false);
-  if (worker_.joinable() &&
-      worker_.get_id() != std::this_thread::get_id()) {
+  if (worker_.joinable() && worker_.get_id() != std::this_thread::get_id()) {
     worker_.join();
   }
 }
@@ -78,7 +108,7 @@ void GameRoom::close_room(bool do_wait_thread) {
     stop();
   else
     running_.store(false);
-  for (int i = 0; i < users_size; i++) {
+  for (int i = 0; i < users.size(); i++) {
     ctx_->session_mgr_->deregister_user(users[i].user_id);
     if (users[i].fd > 0) {
       ctx_->lobby_pool_->push_connection(
@@ -108,33 +138,30 @@ void GameRoom::run() {
       RoomComm msg = ev_qu_.get();
       if (msg.ev == RoomEvent::NORMMAL_CONNECTION) {
 
-        if (users_size >= config->max_users) {
+        if (users.size() >= config->max_users) {
           ctx_->lobby_pool_->push_connection(msg);
         } else {
           fds.push_back(pollfd{msg.connfd, POLLIN, 0});
           register_user(msg.connfd);
-          NoteMsg pkt{CmdType::NOTIFY, NoteType::TRANSFER_ROOM, ""};
-          send(msg.connfd, &pkt, 256, MSG_NOSIGNAL);
-          RoomMsg r;
-          r.room_id = room_id;
-          r.cmd = CmdType::ENTER_ROOM;
-          r.room_set = *config;
 
-          toNetworkMsg((RawPacket *)&r);
-          send(msg.connfd, &r, 256, MSG_NOSIGNAL);
+          send_transfer_room(msg.connfd);
+          send_rule(msg.connfd, config, room_id);
+
+          NoteMsg pkt;
+          int prepared_count = 0;
+          for (auto &x : users) {
+            prepared_count += (x.money > 0);
+          }
+
+          create_ready_msg(&pkt, prepared_count, users.size(),
+                           config->min_users);
+          send(msg.connfd, &pkt, 256, MSG_NOSIGNAL);
         }
       } else if (msg.ev == RoomEvent::REJOIN_CONNECTION) {
         handle_rejoin(msg.connfd, msg.uid);
-        // transfer
-        NoteMsg pkt{CmdType::NOTIFY, NoteType::TRANSFER_ROOM, ""};
-        send(msg.connfd, &pkt, 256, MSG_NOSIGNAL);
-        // cur setting
-        RoomMsg r;
-        r.room_id = room_id;
-        r.cmd = CmdType::ENTER_ROOM;
-        r.room_set = *config;
-        toNetworkMsg((RawPacket *)&r);
-        send(msg.connfd, &r, 256, MSG_NOSIGNAL);
+
+        send_transfer_room(msg.connfd);
+        send_rule(msg.connfd, config, room_id);
       }
     }
     // update every second
@@ -184,8 +211,8 @@ void GameRoom::run() {
 
       // start to read
       valread = recv(fd.fd, &pkt_in, 256, 0);
-      printf("[GameRoom][run] room_id=%u recv fd=%d bytes=%d cmd=%u\n",
-             room_id, fd.fd, valread, static_cast<unsigned>(pkt_in.cmd));
+      printf("[GameRoom][run] room_id=%u recv fd=%d bytes=%d cmd=%u\n", room_id,
+             fd.fd, valread, static_cast<unsigned>(pkt_in.cmd));
       fflush(stdout);
 
       bool is_broadcast_pkt = false;
@@ -195,7 +222,6 @@ void GameRoom::run() {
         if (user_idx >= 0) {
           ctx_->session_mgr_->deregister_user(users[user_idx].user_id);
           users.erase(users.begin() + user_idx);
-          --users_size;
         }
 
         NoteMsg transfer{};
@@ -246,10 +272,11 @@ bool GameRoom::preparing(int fd, RawPacket *in, RawPacket *out) {
   // 1. collecting ready status
   // 2. tranfer room status
   if (in->cmd == CmdType::ROOM_READY) {
+
+    NoteMsg *t = (NoteMsg *)out;
     int idx = get_user(fd);
     if (idx < 0) {
       // log
-      NoteMsg *t = (NoteMsg *)out;
       t->cmd = CmdType::NOTIFY;
       t->note = NoteType::PURE_TEXT;
       strcpy(t->ctrl_msg, "Something went wrong.");
@@ -257,17 +284,18 @@ bool GameRoom::preparing(int fd, RawPacket *in, RawPacket *out) {
     }
 
     users[idx].money = config->money;
-    out->cmd = CmdType::NO_MSG;
-    bool all_prepared = true;
-    for (auto &x : users) {
-      all_prepared &= (x.money > 0);
-    }
-    if (!all_prepared)
-      return false;
 
-    init_game();
-    out->cmd = CmdType::NO_MSG;
-    return false;
+    int prepared_count = 0;
+    for (auto &x : users) {
+      prepared_count += (x.money > 0);
+    }
+
+    bool all_ready =
+        create_ready_msg(t, prepared_count, users.size(), config->min_users);
+    if (all_ready)
+      init_game();
+
+    return true;
 
   } else if (in->cmd == CmdType::LOGIN) {
     int idx = get_user(fd);
@@ -298,8 +326,9 @@ void GameRoom::chat_msg(int fd, RawPacket *in, RawPacket *out) {
 }
 
 void GameRoom::register_user(int fd) {
-  printf("[GameRoom][register_user] before register fd=%d room_id=%u users=%u\n",
-         fd, room_id, users_size);
+  printf(
+      "[GameRoom][register_user] before register fd=%d room_id=%u users=%lu\n",
+      fd, room_id, users.size());
   fflush(stdout);
   users.push_back({});
   users[users.size() - 1].fd = fd;
@@ -309,14 +338,13 @@ void GameRoom::register_user(int fd) {
   fflush(stdout);
   ctx_->session_mgr_->reg_user(users[users.size() - 1].user_id,
                                shared_from_this());
-  users_size++;
-  printf("[GameRoom][register_user] registered uid=%u; users=%u\n",
-         users[users.size() - 1].user_id, users_size);
+  printf("[GameRoom][register_user] registered uid=%u; users=%lu\n",
+         users[users.size() - 1].user_id, users.size());
   fflush(stdout);
 }
 
 int16_t GameRoom::get_user(int fd) {
-  for (int i = 0; i < users_size; i++) {
+  for (int i = 0; i < users.size(); i++) {
     if (users[i].fd == fd)
       return i;
   }
@@ -330,7 +358,6 @@ void GameRoom::user_leave(int idx) {
     if (user_idx != -1) {
       ctx_->session_mgr_->deregister_user(users[user_idx].user_id);
       users.erase(users.begin() + user_idx);
-      users_size--;
     } else {
       // TODO: log
     }

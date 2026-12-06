@@ -1,9 +1,11 @@
 #include "client_protocol.hpp"
 
 #include "data/command.hpp"
+#include "data/packet.hpp"
 #include "data/status.hpp"
 
 #include <arpa/inet.h>
+#include <memory>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -28,7 +30,8 @@ int connect_server(const char *ip, int port) {
     close(fd);
     return -1;
   }
-  if (connect(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) < 0) {
+  if (connect(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) <
+      0) {
     perror("connect");
     close(fd);
     return -1;
@@ -109,6 +112,19 @@ void print_rooms(const RawPacket &packet) {
   }
 }
 
+void print_cur_rule(const RawPacket &pkt) {
+  const auto room_msg = reinterpret_cast<const RoomMsg &>(pkt);
+  if (room_msg.cmd != CmdType::ENTER_ROOM)
+    return;
+
+  const auto rule = static_cast<RoomSetting>(room_msg.room_set);
+  printf("Room [%d] settings:\n", room_msg.room_id);
+  printf("Users: %d/%d\n", rule.min_users, rule.max_users);
+  printf("Private: %c\nRound: %d\nMoney: %d\nBid target diff: %d\n",
+         rule.is_private ? 'v' : 'x', rule.rounds, rule.money,
+         rule.bid_target_amount_diff);
+}
+
 } // namespace
 
 void handle_packet(const RawPacket &packet, ClientStage &stage,
@@ -126,7 +142,10 @@ void handle_packet(const RawPacket &packet, ClientStage &stage,
     } else if (note.note == NoteType::GAME_END)
       stage = ClientStage::ROOM;
     if (note.note != NoteType::PURE_TEXT)
-      std::printf("Server notification: %u\n", static_cast<unsigned>(note.note));
+      std::printf("Server notification: %u\n",
+                  static_cast<unsigned>(note.note));
+    else
+      printf("[Server Message] %s\n", note.ctrl_msg);
   } else if (packet.cmd == CmdType::CHAT) {
     const ChatMsg &chat = reinterpret_cast<const ChatMsg &>(packet);
     char name[51];
@@ -142,7 +161,7 @@ void handle_packet(const RawPacket &packet, ClientStage &stage,
     const RoomMsg &room = reinterpret_cast<const RoomMsg &>(packet);
     room_id = ntohs(room.room_id);
     stage = ClientStage::ROOM;
-    std::printf("Entered room %u\n", room_id);
+    print_cur_rule(packet);
   } else if (packet.cmd == CmdType::LOGIN) {
     const LoginMsg &login = reinterpret_cast<const LoginMsg &>(packet);
     char token[38];
