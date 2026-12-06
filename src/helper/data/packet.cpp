@@ -10,6 +10,11 @@ void toNetworkMsg(RawPacket *pkt) {
       pkt->cmd == CmdType::ENTER_ROOM) {
     RoomMsg *rpkt = (RoomMsg *)pkt;
     rpkt->room_id = htons(rpkt->room_id);
+  } else if (pkt->cmd == CmdType::GAME_STATE) {
+    GameStateMsg *gpkt = (GameStateMsg *)pkt;
+    for (uint8_t i = 0; i < MAX_GAME_PLAYERS; ++i) {
+      gpkt->players[i].money = htonl(gpkt->players[i].money);
+    }
   }
 }
 
@@ -19,5 +24,10 @@ void toHostMsg(RawPacket *pkt) {
       pkt->cmd == CmdType::ENTER_ROOM) {
     RoomMsg *rpkt = (RoomMsg *)pkt;
     rpkt->room_id = ntohs(rpkt->room_id);
+  } else if (pkt->cmd == CmdType::GAME_STATE) {
+    GameStateMsg *gpkt = (GameStateMsg *)pkt;
+    for (uint8_t i = 0; i < MAX_GAME_PLAYERS; ++i) {
+      gpkt->players[i].money = ntohl(gpkt->players[i].money);
+    }
   }
 }

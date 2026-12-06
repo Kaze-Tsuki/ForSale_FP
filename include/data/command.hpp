@@ -22,7 +22,8 @@ enum class CmdType : uint8_t {
   // Server only
   ERROR_MSG = 100,
   NOTIFY = 101,
-  SERVER_CLOSE = 102
+  SERVER_CLOSE = 102,
+  GAME_STATE = 103
 };
 
 enum class NoteType : uint8_t {

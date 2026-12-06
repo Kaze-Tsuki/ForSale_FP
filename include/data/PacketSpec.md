@@ -15,6 +15,9 @@
 | LEAVE_ROOM | RawPacket | Client |
 | ROOM_READY | RawPacket | Client |
 | LIST_ROOM | RawPacket | Both |
+| BID_PRICE | BidMsg | Both |
+| BID_PROPERTY | BidMsg | Both |
+| GAME_STATE | GameStateMsg | Server |
 
 ## Detail
 
@@ -56,3 +59,20 @@
 - Client sends an empty `RawPacket`.
 - Server returns the connection to the lobby and sends a `NOTIFY` packet with
   `NoteType::TRANSFER_LOBBY`.
+
+### BID_PRICE / BID_PROPERTY (`BidMsg`)
+
+- `BID_PRICE` (Phase 1: buying properties):
+  - Bid: `money` = bid amount (`> 0`), `bid_result = 0`.
+  - Pass: `money = 0`, `bid_result = 1`.
+- `BID_PROPERTY` (Phase 2: selling a property for a check):
+  - `property` = owned property card ID.
+
+### GAME_STATE (`GameStateMsg`)
+
+- Sent by the server (personalized per player for `your_index` and
+  `your_properties`, with `players[i].money` in network byte order).
+- Carries `stage`, `cur_round`, `total_rounds`, `cur_users`, `waiting_user`,
+  `highest_bid`, `table_count`, `table_cards[16]`, `your_properties[32]`
+  (256-bit mask), and `players[8]` (`name`, `money`, `current_bid`,
+  `state_flags`).

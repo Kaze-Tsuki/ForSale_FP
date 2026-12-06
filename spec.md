@@ -34,14 +34,12 @@
 
 ### Game
 
-[x] enter game stage, init & sync data 
-[x] process bid property
-[x] process bid check 
-[x] call close game to end 
+[o] enter game stage, init & sync data 
+[o] process bid property
+[o] process bid check 
+[o] transition to END stage & announce final rankings
 
 ## Client
-
-Nothing done here
 
 ### Local Data
 
@@ -55,16 +53,19 @@ Data that should be stored persistant
 
 [o] Connect to server
 [o] Basic commands
-[x] Rejoin option (impl after server adds it)
+[o] Rejoin option (impl after server adds it)
 [o] Game rule
 [o] Config name or room setting (ref [Local Data](#local-data))
 
 ### Room
 
-[x] Chat
-[x] List room setting and status
-[x] Prepare command
+[o] Chat
+[o] List room setting and status
+[o] Prepare command
 
 ### Game
 
-
+[o] Display `GAME_STATE` updates (stage, round, table cards, players, your properties) and `PURE_TEXT` notifications
+[o] Phase 1 commands (`bid <price>`, `pass`)
+[o] Phase 2 command (`sell <property>`)
+[o] In-game `chat`, `leave`, `help`, `quit`

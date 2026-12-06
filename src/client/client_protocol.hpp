@@ -10,13 +10,22 @@
 
 enum class ClientStage { LOBBY, ROOM, GAME };
 
+struct ClientGameState {
+  bool valid = false;
+  GameStateMsg state{};
+};
+
 int connect_server(const char *ip, int port);
 bool send_packet(int fd, const void *packet);
 void send_login(int fd, const SavedConfig &config);
 void send_chat(int fd, const std::string &text);
 RoomSetting make_room_setting(const RoomConfig &config);
+bool can_submit_bid(const ClientGameState &game_state, long price);
+bool can_submit_pass(const ClientGameState &game_state);
+bool can_submit_sell(const ClientGameState &game_state, long property);
 void handle_packet(const RawPacket &packet, ClientStage &stage,
                    uint16_t &room_id, SavedConfig &config,
-                   const std::filesystem::path &config_file);
+                   const std::filesystem::path &config_file,
+                   ClientGameState &game_state);
 
 #endif

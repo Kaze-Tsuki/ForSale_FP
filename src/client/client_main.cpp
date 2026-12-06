@@ -35,6 +35,7 @@ int main(int argc, char **argv) {
     return -1;
 
   ClientStage stage = ClientStage::LOBBY;
+  ClientGameState game_state{};
   uint16_t room_id = 0;
   bool running = true;
 
@@ -68,7 +69,7 @@ int main(int argc, char **argv) {
       }
       if (received == static_cast<ssize_t>(sizeof(packet))) {
         std::printf("\r\n");
-        handle_packet(packet, stage, room_id, config, config_file);
+        handle_packet(packet, stage, room_id, config, config_file, game_state);
         print_prompt(stage);
       }
     }
@@ -176,16 +177,50 @@ int main(int argc, char **argv) {
           long money = std::strtol(argument.c_str(), &end, 10);
           while (*end == ' ')
             ++end;
-          char *property_end = nullptr;
-          long property = std::strtol(end, &property_end, 10);
-          if (end == argument.c_str() || property_end == end ||
-              money < -128 || money > 127 || property < -128 ||
-              property > 127) {
-            std::puts("Usage: bid <price> <property>");
-          } else {
+          long property = 0;
+          bool valid = (end != argument.c_str() && money > 0 && money <= 127);
+          if (valid && *end != '\0') {
+            char *property_end = nullptr;
+            property = std::strtol(end, &property_end, 10);
+            if (property_end == end || *property_end != '\0' ||
+                property < -128 || property > 127)
+              valid = false;
+          }
+          if (!valid) {
+            std::puts("Usage: bid <price> (1-127)");
+          } else if (can_submit_bid(game_state, money)) {
             BidMsg packet{};
             packet.cmd = CmdType::BID_PRICE;
             packet.money = static_cast<int8_t>(money);
+            packet.property = static_cast<int8_t>(property);
+            packet.bid_result = 0;
+            send_packet(fd, &packet);
+          }
+        }
+      } else if (command == "pass") {
+        if (stage != ClientStage::GAME) {
+          std::puts("Pass is available only during a game.");
+        } else if (can_submit_pass(game_state)) {
+          BidMsg packet{};
+          packet.cmd = CmdType::BID_PRICE;
+          packet.money = 0;
+          packet.property = 0;
+          packet.bid_result = 1;
+          send_packet(fd, &packet);
+        }
+      } else if (command == "sell") {
+        if (stage != ClientStage::GAME) {
+          std::puts("Selling is available only during a game.");
+        } else {
+          char *end = nullptr;
+          long property = std::strtol(argument.c_str(), &end, 10);
+          if (end == argument.c_str() || *end != '\0' || property < 0 ||
+              property > 127) {
+            std::puts("Usage: sell <property>");
+          } else if (can_submit_sell(game_state, property)) {
+            BidMsg packet{};
+            packet.cmd = CmdType::BID_PROPERTY;
+            packet.money = 0;
             packet.property = static_cast<int8_t>(property);
             packet.bid_result = 0;
             send_packet(fd, &packet);

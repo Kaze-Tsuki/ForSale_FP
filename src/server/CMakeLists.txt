@@ -4,12 +4,13 @@ add_executable(server_app
   game/game.cpp
   lobby/lobby.cpp
   ../helper/data/packet.cpp
+  ../helper/rule/rule.cpp
 )
 
 target_include_directories(
   server_app
   PRIVATE
-    ${CMAKE_SOURCE_DIR}/includes
+    ${CMAKE_SOURCE_DIR}/include
     ${CMAKE_CURRENT_SOURCE_DIR}/srv_lib
 )
 target_precompile_headers(server_app PRIVATE

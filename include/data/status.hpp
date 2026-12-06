@@ -4,6 +4,12 @@
 #include <ctime>
 #include <stdint.h>
 
+constexpr uint8_t MAX_GAME_PLAYERS = 8;
+constexpr uint8_t MAX_TABLE_CARDS = 16;
+
+constexpr uint8_t PLAYER_FLAG_DONE = 1 << 0;
+constexpr uint8_t PLAYER_FLAG_DISCONNECTED = 1 << 1;
+
 #pragma pack(push, 1)
 struct RoomSetting {
   uint8_t min_users, max_users;
@@ -39,7 +45,7 @@ struct GameBoardState {
 struct GameUserState {
   uint32_t money;
   uint16_t user_id;
-  uint16_t fd;
+  int32_t fd;
   uint8_t hold_property[32]; // bit mask repr
   char name[50];
 };
