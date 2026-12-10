@@ -68,8 +68,7 @@ void GameRoomThreadFactory(int first_user_fd, std::shared_ptr<RoomSetting> rule,
 
 GameRoom::GameRoom(int room_id, std::shared_ptr<RoomSetting> rule,
                    ServerContext *ctx)
-    : config(rule), ctx_(ctx), room_id(room_id),
-      rng_(std::random_device{}()) {
+    : config(rule), ctx_(ctx), room_id(room_id), rng_(std::random_device{}()) {
   // Room reg is done by lobby
   printf("[GameRoom][construct] room_id=%d\n", room_id);
   fflush(stdout);
@@ -270,9 +269,8 @@ void GameRoom::run() {
         send(fd.fd, &pkt_out, 256, MSG_NOSIGNAL);
     }
 
-    if (running_.load() &&
-        (state.stage == GameStage::BID_PROPERTY ||
-         state.stage == GameStage::BID_CHECK)) {
+    if (running_.load() && (state.stage == GameStage::BID_PROPERTY ||
+                            state.stage == GameStage::BID_CHECK)) {
       pkt_out = {};
       pkt_out.cmd = CmdType::NO_MSG;
       bool is_broadcast_timeout = game(-1, &pkt_in, &pkt_out);
@@ -440,8 +438,27 @@ void GameRoom::user_leave(int idx) {
   if (state.stage == GameStage::WAITING) {
     int user_idx = get_user(fds.at(idx).fd);
     if (user_idx != -1) {
+      char msg[150];
+      sprintf(msg, "%s leave the room.", users[user_idx].name);
+      broadcast_text(msg);
+
       ctx_->session_mgr_->deregister_user(users[user_idx].user_id);
       users.erase(users.begin() + user_idx);
+      // check ready
+      int prepared_count = 0;
+      for (auto &x : users) {
+        prepared_count += (x.money > 0);
+      }
+
+      NoteMsg t;
+      bool all_ready =
+          create_ready_msg(&t, prepared_count, users.size(), config->min_users);
+      for (auto user : users) {
+        send(user.fd, &t, 256, MSG_NOSIGNAL);
+      }
+      if (all_ready)
+        init_game();
+
     } else {
       // TODO: log
     }
@@ -493,7 +510,8 @@ void GameRoom::init_game() {
   player_chosen_property.assign(num_users, -1);
   cash_after_phase1.assign(num_users, 0);
 
-  // Build and shuffle property deck (default 1..30, expanded if custom config needs more)
+  // Build and shuffle property deck (default 1..30, expanded if custom config
+  // needs more)
   const size_t prop_per_round = std::min<size_t>(
       num_users + config->bid_target_amount_diff, MAX_TABLE_CARDS);
   const size_t prop_needed = prop_per_round * config->rounds;
@@ -513,7 +531,8 @@ void GameRoom::init_game() {
   if (property_deck.size() > prop_needed)
     property_deck.resize(prop_needed);
 
-  // Build and shuffle check deck (custom check_deck[51] if non-zero, else standard 30 cards)
+  // Build and shuffle check deck (custom check_deck[51] if non-zero, else
+  // standard 30 cards)
   check_deck.clear();
   bool has_custom_checks = false;
   for (uint8_t count : config->check_deck) {
@@ -531,7 +550,7 @@ void GameRoom::init_game() {
     }
   } else {
     static constexpr uint8_t kStandardChecks[] = {
-        0, 0, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8,
+        0, 0, 2, 2,  3,  3,  4,  4,  5,  5,  6,  6,  7,  7,  8,
         8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15};
     while (check_deck.size() < std::max<size_t>(30, check_needed)) {
       check_deck.insert(check_deck.end(), std::begin(kStandardChecks),
@@ -546,8 +565,8 @@ void GameRoom::init_game() {
   state.cur_round = 1;
   state.cur_users = static_cast<uint8_t>(num_users);
   state.wait_time = 30;
-  std::uniform_int_distribution<int> start_dist(0,
-                                                static_cast<int>(num_users) - 1);
+  std::uniform_int_distribution<int> start_dist(0, static_cast<int>(num_users) -
+                                                       1);
   round_start_user = static_cast<uint8_t>(start_dist(rng_));
 
   deal_property_round();
@@ -561,10 +580,11 @@ void GameRoom::init_game() {
   }
 
   char msg[254];
-  snprintf(msg, sizeof(msg),
-           "Game started! Phase 1: Property auction (%u rounds, %llds per turn).",
-           static_cast<unsigned>(config->rounds),
-           static_cast<long long>(state.wait_time));
+  snprintf(
+      msg, sizeof(msg),
+      "Game started! Phase 1: Property auction (%u rounds, %llds per turn).",
+      static_cast<unsigned>(config->rounds),
+      static_cast<long long>(state.wait_time));
   broadcast_text(msg);
   send_game_state();
 
