@@ -2,6 +2,7 @@ add_executable(server_app
   server_main.cpp
   context/context.cpp
   game/game.cpp
+  game/game_helper.cpp
   lobby/lobby.cpp
   ../helper/data/packet.cpp
   ../helper/rule/rule.cpp
