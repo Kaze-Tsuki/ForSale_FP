@@ -69,12 +69,15 @@ void Lobby::run() {
   printf("[Lobby][thread] start\n");
   fflush(stdout);
   while (1) {
-    if (!ev_qu_.is_empty()) {
+    while (!ev_qu_.is_empty()) {
       RoomComm msg = ev_qu_.get();
       if (msg.ev == RoomEvent::NORMMAL_CONNECTION) {
         pollfds.push_back(pollfd{msg.connfd, POLLIN, 0});
         printf("[Lobby] added fd=%d to lobby poll list (count=%zu)\n",
                msg.connfd, pollfds.size());
+        // send transfer lobby
+        NoteMsg x{CmdType::NOTIFY, NoteType::TRANSFER_LOBBY};
+        send(msg.connfd, &x, 256, MSG_NOSIGNAL);
         fflush(stdout);
       }
     }
