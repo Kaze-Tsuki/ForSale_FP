@@ -103,14 +103,22 @@ void GameRoom::resolve_property_round(uint8_t winner_idx) {
 }
 
 bool GameRoom::pass_one_player(uint8_t idx, bool is_timeout) {
+  // With a negative bid_target_amount_diff there are fewer properties
+  // than players. A passer may only take the lowest property once the
+  // remaining properties cover every still-active player (including
+  // the eventual round winner); before that, passing leaves
+  // empty-handed and costs nothing, so early passers cannot drain
+  // the table and leave the winner paying for no property.
+  const bool take_card = table_cards.size() >= count_active_players();
+
   uint8_t won_card = 0;
-  if (!table_cards.empty()) {
+  if (take_card) {
     won_card = table_cards.front();
     table_cards.erase(table_cards.begin());
     add_property(users[idx].hold_property, won_card);
   }
 
-  const uint8_t paid = player_bids[idx] / 2;
+  const uint8_t paid = take_card ? player_bids[idx] / 2 : 0;
   if (users[idx].money >= paid)
     users[idx].money -= paid;
   else
@@ -120,9 +128,14 @@ bool GameRoom::pass_one_player(uint8_t idx, bool is_timeout) {
   player_bids[idx] = 0;
 
   char msg[254];
-  snprintf(msg, sizeof(msg), "%s %s and took property %u (paid %u).",
-           users[idx].name, is_timeout ? "timed out (auto-pass)" : "passed",
-           static_cast<unsigned>(won_card), static_cast<unsigned>(paid));
+  if (take_card) {
+    snprintf(msg, sizeof(msg), "%s %s and took property %u (paid %u).",
+             users[idx].name, is_timeout ? "timed out (auto-pass)" : "passed",
+             static_cast<unsigned>(won_card), static_cast<unsigned>(paid));
+  } else {
+    snprintf(msg, sizeof(msg), "%s %s and took no property (paid 0).",
+             users[idx].name, is_timeout ? "timed out (auto-pass)" : "passed");
+  }
   broadcast_text(msg);
 
   if (count_active_players() <= 1) {
