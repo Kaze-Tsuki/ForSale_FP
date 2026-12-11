@@ -1,3 +1,4 @@
+#include "cli_events.hpp"
 #include "client_config.hpp"
 #include "client_protocol.hpp"
 #include "client_ui.hpp"
@@ -16,6 +17,11 @@
 #include <string>
 
 int main(int argc, char **argv) {
+  // Unbuffered stdin: fgets() must not read ahead into a stdio buffer,
+  // otherwise poll() on the stdin fd can never see the buffered lines and
+  // piped input stalls after the first line.
+  std::setvbuf(stdin, nullptr, _IONBF, 0);
+
   if (argc < 3 || argc > 4) {
     std::fprintf(stderr,
                  "Usage: %s <server-ip> <port> [config-file]\n",
@@ -37,6 +43,7 @@ int main(int argc, char **argv) {
   ClientStage stage = ClientStage::LOBBY;
   ClientGameState game_state{};
   uint16_t room_id = 0;
+  CliEvents events;
   bool running = true;
 
   std::printf("Connected to %s:%d\n", argv[1], port);
@@ -69,7 +76,8 @@ int main(int argc, char **argv) {
       }
       if (received == static_cast<ssize_t>(sizeof(packet))) {
         std::printf("\r\n");
-        handle_packet(packet, stage, room_id, config, config_file, game_state);
+        handle_packet(packet, stage, room_id, config, config_file, game_state,
+                      events);
         print_prompt(stage);
       }
     }
@@ -77,6 +85,10 @@ int main(int argc, char **argv) {
     if (fds[1].revents & POLLIN) {
       std::string line = read_line("");
       if (line.empty()) {
+        if (std::feof(stdin)) {
+          std::puts("Input closed.");
+          break;
+        }
         print_prompt(stage);
         continue;
       }
@@ -188,25 +200,35 @@ int main(int argc, char **argv) {
           }
           if (!valid) {
             std::puts("Usage: bid <price> (1-127)");
-          } else if (can_submit_bid(game_state, money)) {
-            BidMsg packet{};
-            packet.cmd = CmdType::BID_PRICE;
-            packet.money = static_cast<int8_t>(money);
-            packet.property = static_cast<int8_t>(property);
-            packet.bid_result = 0;
-            send_packet(fd, &packet);
+          } else {
+            std::string error;
+            if (can_submit_bid(game_state, money, error)) {
+              BidMsg packet{};
+              packet.cmd = CmdType::BID_PRICE;
+              packet.money = static_cast<int8_t>(money);
+              packet.property = static_cast<int8_t>(property);
+              packet.bid_result = 0;
+              send_packet(fd, &packet);
+            } else {
+              std::puts(error.c_str());
+            }
           }
         }
       } else if (command == "pass") {
         if (stage != ClientStage::GAME) {
           std::puts("Pass is available only during a game.");
-        } else if (can_submit_pass(game_state)) {
-          BidMsg packet{};
-          packet.cmd = CmdType::BID_PRICE;
-          packet.money = 0;
-          packet.property = 0;
-          packet.bid_result = 1;
-          send_packet(fd, &packet);
+        } else {
+          std::string error;
+          if (can_submit_pass(game_state, error)) {
+            BidMsg packet{};
+            packet.cmd = CmdType::BID_PRICE;
+            packet.money = 0;
+            packet.property = 0;
+            packet.bid_result = 1;
+            send_packet(fd, &packet);
+          } else {
+            std::puts(error.c_str());
+          }
         }
       } else if (command == "sell") {
         if (stage != ClientStage::GAME) {
@@ -217,13 +239,18 @@ int main(int argc, char **argv) {
           if (end == argument.c_str() || *end != '\0' || property < 0 ||
               property > 127) {
             std::puts("Usage: sell <property>");
-          } else if (can_submit_sell(game_state, property)) {
-            BidMsg packet{};
-            packet.cmd = CmdType::BID_PROPERTY;
-            packet.money = 0;
-            packet.property = static_cast<int8_t>(property);
-            packet.bid_result = 0;
-            send_packet(fd, &packet);
+          } else {
+            std::string error;
+            if (can_submit_sell(game_state, property, error)) {
+              BidMsg packet{};
+              packet.cmd = CmdType::BID_PROPERTY;
+              packet.money = 0;
+              packet.property = static_cast<int8_t>(property);
+              packet.bid_result = 0;
+              send_packet(fd, &packet);
+            } else {
+              std::puts(error.c_str());
+            }
           }
         }
       } else if (command == "settings") {

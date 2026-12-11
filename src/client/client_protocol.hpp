@@ -7,6 +7,25 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <vector>
+
+// UI-facing events produced while handling server packets. The protocol
+// layer stays UI-free: the CLI prints these events, the TUI renders them.
+struct ClientEvents {
+  virtual ~ClientEvents() = default;
+  // Plain server/chat/login/bid text line (already formatted).
+  virtual void on_text(std::string line) = 0;
+  // Server-side error line.
+  virtual void on_error(std::string line) = 0;
+  // Room list received in reply to LIST_ROOM.
+  virtual void on_rooms(std::vector<RoomInfoBrief> rooms) = 0;
+  // Entered a room: room id + its rule.
+  virtual void on_room_entered(uint16_t room_id, RoomSetting rule) = 0;
+  // Fresh game state.
+  virtual void on_game_state(const GameStateMsg &state) = 0;
+  // Server closed the connection.
+  virtual void on_server_closed() = 0;
+};
 
 enum class ClientStage { LOBBY, ROOM, GAME };
 
@@ -20,12 +39,15 @@ bool send_packet(int fd, const void *packet);
 void send_login(int fd, const SavedConfig &config);
 void send_chat(int fd, const std::string &text);
 RoomSetting make_room_setting(const RoomConfig &config);
-bool can_submit_bid(const ClientGameState &game_state, long price);
-bool can_submit_pass(const ClientGameState &game_state);
-bool can_submit_sell(const ClientGameState &game_state, long property);
+// Each returns false and fills `error` when the action is not allowed now.
+bool can_submit_bid(const ClientGameState &game_state, long price,
+                    std::string &error);
+bool can_submit_pass(const ClientGameState &game_state, std::string &error);
+bool can_submit_sell(const ClientGameState &game_state, long property,
+                     std::string &error);
 void handle_packet(const RawPacket &packet, ClientStage &stage,
                    uint16_t &room_id, SavedConfig &config,
                    const std::filesystem::path &config_file,
-                   ClientGameState &game_state);
+                   ClientGameState &game_state, ClientEvents &events);
 
 #endif
