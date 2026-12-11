@@ -363,7 +363,7 @@ bool GameRoom::game(int fd, RawPacket *in, RawPacket *out) {
       auto_select_disconnected_checks();
       if (std::time(nullptr) - state.start_time >= state.wait_time) {
         for (uint8_t i = 0; i < users.size(); ++i) {
-          if (player_chosen_property[i] < 0) {
+          if (player_chosen_property[i] == -1) {
             int16_t lowest = lowest_owned_property(i);
             if (lowest >= 0) {
               remove_property(users[i].hold_property,

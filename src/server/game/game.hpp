@@ -33,6 +33,8 @@ private:
   std::vector<uint8_t> table_cards;
   std::vector<uint8_t> player_bids;
   std::vector<bool> player_passed;
+  // Phase 2 choice per player: -1 = not submitted yet,
+  // -2 = passed (keeps properties, wins no check), >= 0 = property played.
   std::vector<int16_t> player_chosen_property;
   std::vector<uint32_t> cash_after_phase1;
   uint8_t round_start_user{0};
@@ -54,6 +56,7 @@ private:
   void skip_disconnected_turns();
   bool handle_bid_property(int fd, RawPacket *in, RawPacket *out);
   int16_t lowest_owned_property(uint8_t idx) const;
+  size_t count_property_holders() const;
   void auto_select_disconnected_checks();
   bool all_checks_submitted() const;
   void resolve_check_round();

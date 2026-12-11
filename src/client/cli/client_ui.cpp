@@ -64,7 +64,7 @@ void print_room_menu() {
 void print_game_menu() {
   std::puts("\nGame commands:");
   std::puts("  bid <price>            - bid in property phase");
-  std::puts("  pass                   - pass and take lowest property");
+  std::puts("  pass                   - pass (Phase 1: take lowest property; Phase 2: play none)");
   std::puts("  sell <property>        - play a property in check phase");
   std::puts("  chat <message>         - send room chat");
   std::puts("  leave                  - leave the room");

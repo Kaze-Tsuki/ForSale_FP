@@ -362,7 +362,7 @@ void TuiApp::draw_main_game() {
     }
     put_line(main_, y++, line, colors_ ? COLOR_TURN : 0);
   } else if (st.stage == GameStage::BID_CHECK) {
-    put_line(main_, y++, "Sell a property: sell <property>", 0);
+    put_line(main_, y++, "Sell a property: sell <property> (or pass to keep it)", 0);
   }
 
   put_line(main_, y++, "Players:", 0);
@@ -648,11 +648,7 @@ void TuiApp::execute_command(const std::string &line) {
     } else {
       std::string error;
       if (can_submit_pass(game_state_, error)) {
-        BidMsg packet{};
-        packet.cmd = CmdType::BID_PRICE;
-        packet.money = 0;
-        packet.property = 0;
-        packet.bid_result = 1;
+        BidMsg packet = make_pass_packet(game_state_);
         send_packet(fd_, &packet);
       } else {
         log_error(error);
@@ -835,7 +831,7 @@ void TuiApp::print_help() {
   } else {
     log("Game commands:");
     log("  bid <price>            - bid in property phase");
-    log("  pass                   - pass and take lowest property");
+    log("  pass                   - pass (Phase 1: take lowest property; Phase 2: play none)");
     log("  sell <property>        - play a property in check phase");
     log("  chat <message>         - send room chat");
     log("  leave                  - leave the room");

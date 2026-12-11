@@ -45,7 +45,7 @@ struct BidMsg {
   char name[50];
   int8_t money;
   int8_t property;
-  int8_t bid_result; // BID_PRICE: 0 = bid, 1 = pass
+  int8_t bid_result; // 0 = bid/sell, 1 = pass (BID_PROPERTY pass: property = -1)
   char padding[202];
 };
 

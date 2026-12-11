@@ -78,7 +78,7 @@ void CliEvents::on_game_state(const GameStateMsg &state) {
     }
     std::printf("\n");
   } else if (state.stage == GameStage::BID_CHECK) {
-    std::puts("Submit a property card using: sell <property>");
+    std::puts("Submit a property card using: sell <property> (or pass to keep it)");
   }
 
   std::puts("Players:");

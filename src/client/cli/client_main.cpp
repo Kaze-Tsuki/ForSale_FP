@@ -225,11 +225,7 @@ int main(int argc, char **argv) {
         } else {
           std::string error;
           if (can_submit_pass(game_state, error)) {
-            BidMsg packet{};
-            packet.cmd = CmdType::BID_PRICE;
-            packet.money = 0;
-            packet.property = 0;
-            packet.bid_result = 1;
+            BidMsg packet = make_pass_packet(game_state);
             send_packet(fd, &packet);
           } else {
             std::puts(error.c_str());

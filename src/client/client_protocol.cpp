@@ -144,7 +144,52 @@ bool can_submit_bid(const ClientGameState &game_state, long price,
 bool can_submit_pass(const ClientGameState &game_state, std::string &error) {
   if (!game_state.valid)
     return true;
+  const auto &st = game_state.state;
+  if (st.stage == GameStage::BID_CHECK) {
+    if (st.your_index < st.cur_users && st.your_index < MAX_GAME_PLAYERS &&
+        (st.players[st.your_index].state_flags & PLAYER_FLAG_DONE)) {
+      error = "[Error] You have already submitted a property this round!";
+      return false;
+    }
+    // Client-side guard only (the server still accepts the pass):
+    // selling is one property per round, so passing while holding at
+    // least as many properties as selling rounds left (including
+    // this one) would guarantee a property remains unsold at the end.
+    int held = 0;
+    for (int card = 0; card < 256; ++card) {
+      if (has_property(st.your_properties, static_cast<uint8_t>(card)))
+        ++held;
+    }
+    const int rounds_left =
+        static_cast<int>(st.total_rounds) - static_cast<int>(st.cur_round) + 1;
+    if (held >= rounds_left) {
+      char buffer[192];
+      std::snprintf(buffer, sizeof(buffer),
+                    "[Error] You hold %d properties with only %d selling "
+                    "round(s) left; passing would leave a property unsold. "
+                    "Sell one instead!",
+                    held, rounds_left);
+      error = buffer;
+      return false;
+    }
+    return true;
+  }
   return is_my_phase1_turn(game_state, error);
+}
+
+BidMsg make_pass_packet(const ClientGameState &game_state) {
+  BidMsg packet{};
+  packet.bid_result = 1;
+  if (game_state.valid && game_state.state.stage == GameStage::BID_CHECK) {
+    packet.cmd = CmdType::BID_PROPERTY;
+    packet.money = 0;
+    packet.property = -1;
+  } else {
+    packet.cmd = CmdType::BID_PRICE;
+    packet.money = 0;
+    packet.property = 0;
+  }
+  return packet;
 }
 
 bool can_submit_sell(const ClientGameState &game_state, long property,

@@ -43,6 +43,9 @@ RoomSetting make_room_setting(const RoomConfig &config);
 bool can_submit_bid(const ClientGameState &game_state, long price,
                     std::string &error);
 bool can_submit_pass(const ClientGameState &game_state, std::string &error);
+// Pass packet for the current phase: BID_PRICE in Phase 1,
+// BID_PROPERTY (property = -1) in Phase 2.
+BidMsg make_pass_packet(const ClientGameState &game_state);
 bool can_submit_sell(const ClientGameState &game_state, long property,
                      std::string &error);
 void handle_packet(const RawPacket &packet, ClientStage &stage,

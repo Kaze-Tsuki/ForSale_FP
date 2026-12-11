@@ -38,10 +38,25 @@ size_t GameRoom::count_active_players() const {
   return count;
 }
 
+size_t GameRoom::count_property_holders() const {
+  size_t count = 0;
+  for (uint8_t i = 0; i < users.size(); ++i) {
+    if (lowest_owned_property(i) >= 0)
+      ++count;
+  }
+  return count;
+}
+
 void GameRoom::deal_check_round() {
   table_cards.clear();
+  // Flip only as many checks as there are players who can actually
+  // sell this round (hold at least one property). With a negative
+  // bid_target_amount_diff some players hold nothing; flipping a
+  // check for them would hand sellers the highest checks for free.
+  // A holder who passes still wins nothing, leaving the lowest
+  // check unclaimed.
   const size_t cards_per_round =
-      std::min<size_t>(users.size(), MAX_TABLE_CARDS);
+      std::min<size_t>(count_property_holders(), MAX_TABLE_CARDS);
   const size_t deal_count = std::min(cards_per_round, check_deck.size());
   for (size_t i = 0; i < deal_count; ++i) {
     table_cards.push_back(check_deck.back());
@@ -91,6 +106,11 @@ void GameRoom::resolve_property_round(uint8_t winner_idx) {
     for (size_t i = 0; i < users.size(); ++i)
       cash_after_phase1[i] = users[i].money;
 
+    if (count_property_holders() == 0) {
+      broadcast_text("No properties remain to sell. Ending the game early.");
+      finish_game();
+      return;
+    }
     state.stage = GameStage::BID_CHECK;
     state.cur_round = 1;
     deal_check_round();
@@ -223,7 +243,7 @@ int16_t GameRoom::lowest_owned_property(uint8_t idx) const {
 
 void GameRoom::auto_select_disconnected_checks() {
   for (uint8_t i = 0; i < users.size(); ++i) {
-    if (users[i].fd <= 0 && player_chosen_property[i] < 0) {
+    if (users[i].fd <= 0 && player_chosen_property[i] == -1) {
       int16_t lowest = lowest_owned_property(i);
       if (lowest >= 0) {
         remove_property(users[i].hold_property, static_cast<uint8_t>(lowest));
@@ -235,7 +255,7 @@ void GameRoom::auto_select_disconnected_checks() {
 
 bool GameRoom::all_checks_submitted() const {
   for (uint8_t i = 0; i < users.size(); ++i) {
-    if (player_chosen_property[i] < 0 && lowest_owned_property(i) >= 0)
+    if (player_chosen_property[i] == -1 && lowest_owned_property(i) >= 0)
       return false;
   }
   return true;
@@ -284,16 +304,27 @@ void GameRoom::resolve_check_round() {
              static_cast<unsigned>(users[p_idx].money));
     broadcast_text(msg);
   }
+  // Passers keep their properties and win no check; the lowest
+  // check(s) simply go unclaimed this round.
+  for (uint8_t i = 0; i < users.size(); ++i) {
+    if (player_chosen_property[i] == -2) {
+      snprintf(msg, sizeof(msg), "  %s passed -> no check (money=%u)",
+               users[i].name, static_cast<unsigned>(users[i].money));
+      broadcast_text(msg);
+    }
+  }
 
-  if (state.cur_round < config->rounds) {
+  if (state.cur_round < config->rounds && count_property_holders() > 0) {
     ++state.cur_round;
     deal_check_round();
     snprintf(msg, sizeof(msg),
-             "Phase 2 - Round %u/%u started. Submit a property with 'sell <property>'.",
+             "Phase 2 - Round %u/%u started. Submit a property with 'sell <property>' or 'pass'.",
              static_cast<unsigned>(state.cur_round),
              static_cast<unsigned>(config->rounds));
     broadcast_text(msg);
   } else {
+    if (state.cur_round < config->rounds)
+      broadcast_text("No properties remain to sell. Ending the game early.");
     finish_game();
   }
 }
@@ -353,15 +384,35 @@ bool GameRoom::handle_bid_check(int fd, RawPacket *in, RawPacket *out) {
     return false;
   }
   if (in->cmd != CmdType::BID_PROPERTY) {
-    set_error(out, "Use 'sell <property>' during the check phase.");
+    set_error(out, "Use 'sell <property>' or 'pass' during the check phase.");
     return false;
   }
-  if (player_chosen_property[idx] >= 0) {
+  if (player_chosen_property[idx] != -1) {
     set_error(out, "You have already submitted a property this round.");
     return false;
   }
 
   const BidMsg *bid = reinterpret_cast<const BidMsg *>(in);
+  // Pass: property = -1 (bid_result = 1). The player keeps every
+  // property for a later round and wins no check this round. This
+  // matters with a negative bid_target_amount_diff, where a player
+  // may hold fewer properties than there are Phase 2 rounds.
+  if (bid->property == -1 || bid->bid_result == 1) {
+    player_chosen_property[idx] = -2;
+
+    char msg[254];
+    snprintf(msg, sizeof(msg), "%s passed this round (no property played).",
+             users[idx].name);
+    broadcast_text(msg);
+
+    auto_select_disconnected_checks();
+    if (all_checks_submitted()) {
+      resolve_check_round();
+    }
+    send_game_state();
+    out->cmd = CmdType::NO_MSG;
+    return false;
+  }
   if (bid->property < 0) {
     set_error(out, "Invalid property card.");
     return false;
@@ -444,7 +495,7 @@ void GameRoom::send_game_state() {
       flags |= PLAYER_FLAG_DONE;
     } else if (state.stage == GameStage::BID_CHECK &&
                i < player_chosen_property.size() &&
-               player_chosen_property[i] >= 0) {
+               player_chosen_property[i] != -1) {
       flags |= PLAYER_FLAG_DONE;
     }
     if (src.fd <= 0) {

@@ -66,7 +66,9 @@
   - Bid: `money` = bid amount (`> 0`), `bid_result = 0`.
   - Pass: `money = 0`, `bid_result = 1`.
 - `BID_PROPERTY` (Phase 2: selling a property for a check):
-  - `property` = owned property card ID.
+  - Sell: `property` = owned property card ID, `bid_result = 0`.
+  - Pass: `property = -1`, `bid_result = 1`. The player keeps every
+    property for a later round and wins no check this round.
 
 ### GAME_STATE (`GameStateMsg`)
 
