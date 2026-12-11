@@ -156,10 +156,15 @@ bool Lobby::process_pkt(int fd, RawPacket *in, RawPacket *out) {
       }
     }
 
-    out->cmd = CmdType::ERROR_MSG;
-    ((NoteMsg *)out)->note = NoteType::TRANSFER_ROOM;
-
-    send(fd, out, 256, MSG_NOSIGNAL);
+    printf("[Lobby] ENTER_ROOM rejected from fd=%d room_id=%u\n", fd,
+           r->room_id);
+    fflush(stdout);
+    memset(out, 0, sizeof(*out));
+    NoteMsg *err = reinterpret_cast<NoteMsg *>(out);
+    err->cmd = CmdType::ERROR_MSG;
+    err->note = NoteType::PURE_TEXT;
+    snprintf(err->ctrl_msg, sizeof(err->ctrl_msg),
+             "Room not found or wrong password.");
     return false;
 
   } else if (in->cmd == CmdType::CREATE_ROOM) {
