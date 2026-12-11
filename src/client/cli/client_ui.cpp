@@ -33,6 +33,15 @@ uint8_t read_byte(const char *prompt, uint8_t fallback) {
   return static_cast<uint8_t>(value);
 }
 
+int8_t read_sbyte(const char *prompt, int8_t fallback) {
+  int value = read_int(prompt, fallback);
+  if (value < -128 || value > 127) {
+    std::puts("Value must be between -128 and 127; keeping the previous value.");
+    return fallback;
+  }
+  return static_cast<int8_t>(value);
+}
+
 void print_lobby_menu() {
   std::puts("\nLobby commands:");
   std::puts("  list            - list visible rooms");
@@ -68,11 +77,11 @@ void print_settings(const SavedConfig &config) {
   for (std::size_t i = 0; i < config.settings.size(); ++i) {
     const auto &setting = config.settings[i];
     std::printf(
-        "%zu: users=%u-%u rounds=%u bid_diff=%u money=%u private=%s\n", i + 1,
+        "%zu: users=%u-%u rounds=%u bid_diff=%d money=%u private=%s\n", i + 1,
         static_cast<unsigned>(setting.min_users),
         static_cast<unsigned>(setting.max_users),
         static_cast<unsigned>(setting.rounds),
-        static_cast<unsigned>(setting.bid_diff),
+        static_cast<int>(setting.bid_diff),
         static_cast<unsigned>(setting.money),
         setting.is_private ? "yes" : "no");
   }

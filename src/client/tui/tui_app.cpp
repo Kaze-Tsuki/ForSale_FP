@@ -284,12 +284,12 @@ void TuiApp::draw_main_lobby() {
     const auto &setting = config_.settings[i];
     char buf[256];
     std::snprintf(buf, sizeof(buf),
-                  " %zu: users=%u-%u rounds=%u bid_diff=%u money=%u "
+                  " %zu: users=%u-%u rounds=%u bid_diff=%d money=%u "
                   "private=%s",
                   i + 1, static_cast<unsigned>(setting.min_users),
                   static_cast<unsigned>(setting.max_users),
                   static_cast<unsigned>(setting.rounds),
-                  static_cast<unsigned>(setting.bid_diff),
+                  static_cast<int>(setting.bid_diff),
                   static_cast<unsigned>(setting.money),
                   setting.is_private ? "yes" : "no");
     put_line(main_, y++, buf, 0);
@@ -308,11 +308,11 @@ void TuiApp::draw_main_room() {
                   static_cast<unsigned>(rule.max_users));
     put_line(main_, y++, buf, 0);
     std::snprintf(buf, sizeof(buf),
-                  "Private: %s  Rounds: %u  Money: %u  Bid target diff: %u",
+                  "Private: %s  Rounds: %u  Money: %u  Bid target diff: %d",
                   rule.is_private ? "yes" : "no",
                   static_cast<unsigned>(rule.rounds),
                   static_cast<unsigned>(rule.money),
-                  static_cast<unsigned>(rule.bid_target_amount_diff));
+                  static_cast<int>(rule.bid_target_amount_diff));
     put_line(main_, y++, buf, 0);
   } else {
     put_line(main_, y++, "(waiting for room info...)", 0);
@@ -798,12 +798,12 @@ void TuiApp::print_settings() {
     const auto &setting = config_.settings[i];
     char buf[256];
     std::snprintf(buf, sizeof(buf),
-                  "%zu: users=%u-%u rounds=%u bid_diff=%u money=%u "
+                  "%zu: users=%u-%u rounds=%u bid_diff=%d money=%u "
                   "private=%s",
                   i + 1, static_cast<unsigned>(setting.min_users),
                   static_cast<unsigned>(setting.max_users),
                   static_cast<unsigned>(setting.rounds),
-                  static_cast<unsigned>(setting.bid_diff),
+                  static_cast<int>(setting.bid_diff),
                   static_cast<unsigned>(setting.money),
                   setting.is_private ? "yes" : "no");
     log(buf);
@@ -875,8 +875,8 @@ std::string TuiApp::wizard_prompt() const {
                   static_cast<unsigned>(wizard_setting_.rounds));
     return buf;
   case WizardStep::BID_DIFF:
-    std::snprintf(buf, sizeof(buf), "Bid target diff [%u]: ",
-                  static_cast<unsigned>(wizard_setting_.bid_diff));
+    std::snprintf(buf, sizeof(buf), "Bid target diff [%d]: ",
+                  static_cast<int>(wizard_setting_.bid_diff));
     return buf;
   case WizardStep::MONEY:
     std::snprintf(buf, sizeof(buf), "Starting money [%u]: ",
@@ -910,6 +910,20 @@ void TuiApp::wizard_submit(const std::string &value) {
     out = static_cast<uint8_t>(parsed);
     return true;
   };
+  auto parse_sbyte = [&](const char *field, int8_t &out) -> bool {
+    if (value.empty())
+      return true; // keep current value
+    char *end = nullptr;
+    long parsed = std::strtol(value.c_str(), &end, 10);
+    if (end == value.c_str() || *end != '\0' || parsed < -128 ||
+        parsed > 127) {
+      log_error(std::string("Expected a number -128-127 for ") + field +
+                "; try again.");
+      return false;
+    }
+    out = static_cast<int8_t>(parsed);
+    return true;
+  };
 
   switch (wizard_step_) {
   case WizardStep::NAME:
@@ -933,7 +947,7 @@ void TuiApp::wizard_submit(const std::string &value) {
     wizard_step_ = WizardStep::BID_DIFF;
     break;
   case WizardStep::BID_DIFF:
-    if (!parse_byte("bid target diff", wizard_setting_.bid_diff))
+    if (!parse_sbyte("bid target diff", wizard_setting_.bid_diff))
       return;
     wizard_step_ = WizardStep::MONEY;
     break;

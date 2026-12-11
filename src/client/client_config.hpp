@@ -10,7 +10,7 @@ struct RoomConfig {
   uint8_t min_users = 2;
   uint8_t max_users = 4;
   uint8_t rounds = 2;
-  uint8_t bid_diff = 1;
+  int8_t bid_diff = 0;
   uint8_t is_private = 0;
   uint8_t money = 30;
   std::string password;

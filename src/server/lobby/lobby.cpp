@@ -4,6 +4,7 @@
 #include "data/command.hpp"
 #include "data/packet.hpp"
 #include "room.hpp"
+#include "rule/rule.hpp"
 #include <arpa/inet.h>
 #include <atomic>
 #include <cstdio>
@@ -164,10 +165,26 @@ bool Lobby::process_pkt(int fd, RawPacket *in, RawPacket *out) {
   } else if (in->cmd == CmdType::CREATE_ROOM) {
     RoomMsg *ro = (RoomMsg *)in;
 
-    printf("[Lobby] CREATE_ROOM from fd=%d; min=%u max=%u rounds=%u money=%u\n",
+    printf("[Lobby] CREATE_ROOM from fd=%d; min=%u max=%u rounds=%u "
+           "diff=%d money=%u\n",
            fd, ro->room_set.min_users, ro->room_set.max_users,
-           ro->room_set.rounds, ro->room_set.money);
+           ro->room_set.rounds, ro->room_set.bid_target_amount_diff,
+           ro->room_set.money);
     fflush(stdout);
+
+    if (!check_room_rule(&ro->room_set)) {
+      printf("[Lobby] CREATE_ROOM rejected from fd=%d: invalid room "
+             "settings\n",
+             fd);
+      fflush(stdout);
+      memset(out, 0, sizeof(*out));
+      NoteMsg *err = reinterpret_cast<NoteMsg *>(out);
+      err->cmd = CmdType::ERROR_MSG;
+      err->note = NoteType::PURE_TEXT;
+      snprintf(err->ctrl_msg, sizeof(err->ctrl_msg),
+               "Invalid room settings.");
+      return false;
+    }
 
     // get room id
     uint16_t rid = ctx_->session_mgr_->create_room_id();

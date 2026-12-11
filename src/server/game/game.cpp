@@ -512,8 +512,10 @@ void GameRoom::init_game() {
 
   // Build and shuffle property deck (default 1..30, expanded if custom config
   // needs more)
-  const size_t prop_per_round = std::min<size_t>(
-      num_users + config->bid_target_amount_diff, MAX_TABLE_CARDS);
+  const int cards_wanted =
+      static_cast<int>(num_users) + config->bid_target_amount_diff;
+  const size_t prop_per_round = static_cast<size_t>(
+      std::clamp(cards_wanted, 1, static_cast<int>(MAX_TABLE_CARDS)));
   const size_t prop_needed = prop_per_round * config->rounds;
   const size_t prop_pool_size =
       std::min<size_t>(256, std::max<size_t>(30, prop_needed));

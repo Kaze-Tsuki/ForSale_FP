@@ -30,7 +30,15 @@ bool apply_setting_value(RoomConfig &setting, const std::string &key,
   }
   char *end = nullptr;
   long number = std::strtol(value.c_str(), &end, 10);
-  if (end == value.c_str() || *end != '\0' || number < 0 || number > 255)
+  if (end == value.c_str() || *end != '\0')
+    return false;
+  if (key == "bid_diff") {
+    if (number < -128 || number > 127)
+      return false;
+    setting.bid_diff = static_cast<int8_t>(number);
+    return true;
+  }
+  if (number < 0 || number > 255)
     return false;
 
   auto byte = static_cast<uint8_t>(number);
@@ -40,8 +48,6 @@ bool apply_setting_value(RoomConfig &setting, const std::string &key,
     setting.max_users = byte;
   else if (key == "rounds")
     setting.rounds = byte;
-  else if (key == "bid_diff")
-    setting.bid_diff = byte;
   else if (key == "is_private")
     setting.is_private = byte;
   else if (key == "money")
@@ -75,13 +81,13 @@ bool save_config(const SavedConfig &config, const std::filesystem::path &path) {
     const auto &setting = config.settings[i];
     std::fprintf(file,
                  "profile.%zu.min_users=%u\nprofile.%zu.max_users=%u\n"
-                 "profile.%zu.rounds=%u\nprofile.%zu.bid_diff=%u\n"
+                 "profile.%zu.rounds=%u\nprofile.%zu.bid_diff=%d\n"
                  "profile.%zu.is_private=%u\nprofile.%zu.money=%u\n"
                  "profile.%zu.password=%s\n",
                  i + 1, static_cast<unsigned>(setting.min_users), i + 1,
                  static_cast<unsigned>(setting.max_users), i + 1,
                  static_cast<unsigned>(setting.rounds), i + 1,
-                 static_cast<unsigned>(setting.bid_diff), i + 1,
+                 static_cast<int>(setting.bid_diff), i + 1,
                  static_cast<unsigned>(setting.is_private), i + 1,
                  static_cast<unsigned>(setting.money), i + 1,
                  setting.password.c_str());

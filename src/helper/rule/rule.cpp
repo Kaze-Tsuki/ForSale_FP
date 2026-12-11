@@ -10,13 +10,13 @@ bool check_room_rule(RoomSetting *setting) {
   if (setting->rounds == 0 || setting->money == 0)
     return false;
 
-  const uint32_t per_round =
-      static_cast<uint32_t>(setting->max_users) + setting->bid_target_amount_diff;
-  if (per_round == 0 || per_round > MAX_TABLE_CARDS)
+  const int per_round =
+      static_cast<int>(setting->max_users) + setting->bid_target_amount_diff;
+  if (per_round < 1 || per_round > MAX_TABLE_CARDS)
     return false;
 
-  const uint32_t max_house_cards = per_round * setting->rounds;
-  if (max_house_cards == 0 || max_house_cards > 256)
+  const int max_house_cards = per_round * setting->rounds;
+  if (max_house_cards > 256)
     return false;
 
   uint32_t custom_check_total = 0;

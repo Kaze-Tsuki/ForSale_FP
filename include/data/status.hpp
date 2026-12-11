@@ -14,7 +14,7 @@ constexpr uint8_t PLAYER_FLAG_DISCONNECTED = 1 << 1;
 struct RoomSetting {
   uint8_t min_users, max_users;
   uint8_t rounds;
-  uint8_t bid_target_amount_diff;
+  int8_t bid_target_amount_diff;
   uint8_t is_private;
   uint8_t money;
   uint8_t check_deck[51];

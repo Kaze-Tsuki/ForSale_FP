@@ -286,9 +286,9 @@ int main(int argc, char **argv) {
           std::snprintf(prompt, sizeof(prompt), "Rounds [%u]: ",
                         static_cast<unsigned>(setting.rounds));
           setting.rounds = read_byte(prompt, setting.rounds);
-          std::snprintf(prompt, sizeof(prompt), "Bid target diff [%u]: ",
-                        static_cast<unsigned>(setting.bid_diff));
-          setting.bid_diff = read_byte(prompt, setting.bid_diff);
+          std::snprintf(prompt, sizeof(prompt), "Bid target diff [%d]: ",
+                        static_cast<int>(setting.bid_diff));
+          setting.bid_diff = read_sbyte(prompt, setting.bid_diff);
           std::snprintf(prompt, sizeof(prompt), "Starting money [%u]: ",
                         static_cast<unsigned>(setting.money));
           setting.money = read_byte(prompt, setting.money);

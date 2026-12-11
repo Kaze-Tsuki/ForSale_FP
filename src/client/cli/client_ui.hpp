@@ -10,6 +10,7 @@
 std::string read_line(const char *prompt);
 int read_int(const char *prompt, int fallback);
 uint8_t read_byte(const char *prompt, uint8_t fallback);
+int8_t read_sbyte(const char *prompt, int8_t fallback);
 
 void print_lobby_menu();
 void print_room_menu();

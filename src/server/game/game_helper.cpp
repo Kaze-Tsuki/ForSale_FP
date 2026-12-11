@@ -454,8 +454,10 @@ void GameRoom::send_game_state() {
 
 void GameRoom::deal_property_round() {
   table_cards.clear();
-  const size_t cards_per_round = std::min<size_t>(
-      users.size() + config->bid_target_amount_diff, MAX_TABLE_CARDS);
+  const int cards_wanted =
+      static_cast<int>(users.size()) + config->bid_target_amount_diff;
+  const size_t cards_per_round = static_cast<size_t>(
+      std::clamp(cards_wanted, 1, static_cast<int>(MAX_TABLE_CARDS)));
   const size_t deal_count = std::min(cards_per_round, property_deck.size());
   for (size_t i = 0; i < deal_count; ++i) {
     table_cards.push_back(property_deck.back());
