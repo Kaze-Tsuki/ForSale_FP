@@ -48,7 +48,7 @@ void print_lobby_menu() {
   std::puts("  settings        - list saved room settings");
   std::puts("  config [number] - edit player name and that room setting");
   std::puts("  create [number] - create using a saved setting (default: 1)");
-  std::puts("  join <id>       - enter a room");
+  std::puts("  join <id> [password] - enter a room (password for private)");
   std::puts("  quit");
 }
 

@@ -148,8 +148,9 @@ bool Lobby::process_pkt(int fd, RawPacket *in, RawPacket *out) {
     RoomMsg *r = (RoomMsg *)in;
 
     auto room = ctx_->session_mgr_->get_room_by_rid(r->room_id);
-    if (room &&
-        strcmp(r->password, (char *)room->get_config()->password) == 0) {
+    if (room && (!room->get_config()->is_private ||
+                 strcmp(r->password,
+                        (char *)room->get_config()->password) == 0)) {
       bool success = room->push_event({RoomEvent::NORMMAL_CONNECTION, fd});
       if (success) {
         return true;

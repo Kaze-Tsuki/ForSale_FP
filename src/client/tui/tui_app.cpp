@@ -450,7 +450,8 @@ void TuiApp::draw_hint() {
   if (wizard_active_) {
     hint = "Enter: confirm (empty keeps current)   Esc: cancel";
   } else if (stage_ == ClientStage::LOBBY) {
-    hint = "list | create [n] | join <id> | settings | config [n] | help | "
+    hint = "list | create [n] | join <id> [password] | settings | config "
+           "[n] | help | "
            "quit";
   } else if (stage_ == ClientStage::ROOM) {
     hint = "ready | chat <msg> | leave | help | quit";
@@ -685,14 +686,19 @@ void TuiApp::cmd_join(const std::string &arg) {
   }
   char *end = nullptr;
   unsigned long id = std::strtoul(arg.c_str(), &end, 10);
-  if (end == arg.c_str() || *end != '\0' || id > 65535) {
-    log_error("Usage: join <room-id>");
+  if (end == arg.c_str() || id > 65535 ||
+      (*end != '\0' && *end != ' ' && *end != '\t')) {
+    log_error("Usage: join <room-id> [password]");
     return;
   }
+  std::string password = config_.settings.front().password;
+  while (*end == ' ' || *end == '\t')
+    ++end;
+  if (*end != '\0')
+    password = end;
   RoomMsg packet{};
   packet.cmd = CmdType::ENTER_ROOM;
   packet.room_id = htons(static_cast<uint16_t>(id));
-  const std::string &password = config_.settings.front().password;
   std::snprintf(packet.password, sizeof(packet.password), "%s",
                 password.c_str());
   send_packet(fd_, &packet);
@@ -817,7 +823,7 @@ void TuiApp::print_help() {
     log("  settings        - list saved room settings");
     log("  config [number] - edit player name and that room setting");
     log("  create [number] - create using a saved setting (default: 1)");
-    log("  join <id>       - enter a room");
+    log("  join <id> [password] - enter a room (password for private)");
     log("  quit");
   } else if (stage_ == ClientStage::ROOM) {
     log("Room commands:");

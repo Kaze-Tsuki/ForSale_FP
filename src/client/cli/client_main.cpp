@@ -112,13 +112,18 @@ int main(int argc, char **argv) {
         } else {
           char *end = nullptr;
           unsigned long id = std::strtoul(argument.c_str(), &end, 10);
-          if (end == argument.c_str() || *end != '\0' || id > 65535) {
-            std::puts("Usage: join <room-id>");
+          if (end == argument.c_str() || id > 65535 ||
+              (*end != '\0' && *end != ' ' && *end != '\t')) {
+            std::puts("Usage: join <room-id> [password]");
           } else {
+            std::string password = config.settings.front().password;
+            while (*end == ' ' || *end == '\t')
+              ++end;
+            if (*end != '\0')
+              password = end;
             RoomMsg packet{};
             packet.cmd = CmdType::ENTER_ROOM;
             packet.room_id = htons(static_cast<uint16_t>(id));
-            const std::string &password = config.settings.front().password;
             std::snprintf(packet.password, sizeof(packet.password), "%s",
                           password.c_str());
             send_packet(fd, &packet);
