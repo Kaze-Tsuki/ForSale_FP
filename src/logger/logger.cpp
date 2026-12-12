@@ -58,6 +58,9 @@ void Logger::openFile(const std::string &file_name) {
       std::filesystem::path(directory_) / file_name;
   out_.open(path, std::ios::app);
   if (!out_) {
+    // e.g. EMFILE: retrying on every log call floods stderr; the
+    // caller falls back to stderr meanwhile (see rotateIfNeeded).
+    last_open_attempt_ = std::time(nullptr);
     std::cerr << "[Logger] failed to open log file: " << path << '\n';
     current_file_.clear();
     return;
@@ -69,6 +72,9 @@ void Logger::rotateIfNeeded() {
   const std::string wanted = fileNameForNow();
   if (out_.is_open() && wanted == current_file_)
     return;
+  if (!out_.is_open() &&
+      std::time(nullptr) - last_open_attempt_ < 5)
+    return; // recent open failed; retry at most every 5 seconds
   if (out_.is_open())
     out_.close();
   openFile(wanted);

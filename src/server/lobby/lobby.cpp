@@ -82,33 +82,16 @@ void Lobby::run() {
         send(msg.connfd, &x, 256, MSG_NOSIGNAL);
       }
     }
-    // Poll clients plus the wake fd, so a newly queued connection is
-    // picked up immediately instead of after the 1s timeout.
-    std::vector<struct pollfd> poll_set = pollfds;
-    poll_set.push_back(wake_pollfd());
-    int ret = poll(poll_set.data(), poll_set.size(), 1000);
+    // update every second
+    int ret = poll(pollfds.data(), pollfds.size(), 200);
     if (ret < 0) {
       // Record to logger
       break;
     }
     if (ret == 0)
       continue;
-    if (poll_set.back().revents & POLLIN)
-      drain_wake();
-    // Iterate the poll snapshot; pollfds itself shrinks as fds are
-    // transferred/closed, so removals below match by fd value, not
-    // by snapshot index (index-based erase removed the wrong entry
-    // once more than one fd left in the same poll batch).
-    auto erase_pollfd = [this](int target) {
-      for (auto it = pollfds.begin(); it != pollfds.end(); ++it) {
-        if (it->fd == target) {
-          pollfds.erase(it);
-          return;
-        }
-      }
-    };
-    for (int i = 0; i + 1 < static_cast<int>(poll_set.size()); ++i) {
-      auto &pollfd = poll_set[i];
+    for (int i = 0; i < static_cast<int>(pollfds.size()); ++i) {
+      auto &pollfd = pollfds[i];
       // Only read connections poll() reported readable. Reading every
       // fd in the list blocks this lobby thread on the first silent
       // connection, so enter/rejoin packets from later fds in the
@@ -121,9 +104,11 @@ void Lobby::run() {
       int valread = recv(fd, chunk, sizeof(chunk) - buffer.size(),
                          MSG_NOSIGNAL);
       if (valread <= 0) {
-        // user close
+        // user disconnected: close the socket or the fd leaks
         recv_buffers.erase(fd);
-        erase_pollfd(fd);
+        pollfds.erase(pollfds.begin() + i);
+        close(fd);
+        i--;
         continue;
       }
       buffer.append(chunk, static_cast<size_t>(valread));
@@ -138,7 +123,8 @@ void Lobby::run() {
       if (process_pkt(fd, &pkt_in, &pkt_out)) {
         // fd transferred to a game room
         recv_buffers.erase(fd);
-        erase_pollfd(fd);
+        pollfds.erase(pollfds.begin() + i);
+        i--;
         continue;
       }
       if (pkt_out.cmd != CmdType::NO_MSG)

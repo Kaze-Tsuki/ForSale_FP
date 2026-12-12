@@ -8,6 +8,7 @@
 #include <sys/poll.h>
 
 #include <errno.h>
+#include <time.h>
 #include <memory>
 #include <stdio.h>
 #include <stdlib.h>
@@ -68,7 +69,16 @@ int main() {
   while (1) {
     int connfd = accept(server_fd, (struct sockaddr *)&address, &addrlen);
     if (connfd < 0) {
-      SLOG_ERROR("Accept failed: %s\n", strerror(errno));
+      // EMFILE/ENFILE: retrying immediately busy-loops and floods
+      // the log; back off and log at most once per second.
+      static time_t last_accept_log = 0;
+      time_t now = time(nullptr);
+      if (now != last_accept_log) {
+        last_accept_log = now;
+        SLOG_ERROR("Accept failed: %s\n", strerror(errno));
+      }
+      if (errno == EMFILE || errno == ENFILE)
+        usleep(100 * 1000);
       continue;
     }
     SLOG("Client %d connected\n", connfd);

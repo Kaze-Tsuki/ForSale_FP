@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <ctime>
 #include <fstream>
 #include <mutex>
 #include <string>
@@ -75,6 +76,7 @@ private:
   std::mutex mutex_;
   std::ofstream out_;
   std::string current_file_;
+  std::time_t last_open_attempt_ = 0; // throttles failed-open retries
   std::string directory_ = "logs";
   std::string pattern_ = "%y-%m-%d-%H";
   std::string extension_ = ".log";

@@ -146,6 +146,7 @@ void GameRoom::close_room(bool do_wait_thread) {
   }
   // deregister itself by remove from map
   ctx_->session_mgr_->destroy_room(room_id);
+  is_accepting.store(false);
 }
 
 bool GameRoom::handle_rejoin(int fd, int uid) {
@@ -252,14 +253,8 @@ void GameRoom::run() {
         }
       }
     }
-    // Poll players plus the wake fd, so join/rejoin events are handled
-    // immediately instead of after the 1s timeout. The wake fd stays
-    // out of `fds`, which broadcasts iterate over.
-    std::vector<struct pollfd> poll_set = fds;
-    poll_set.push_back(wake_pollfd());
-    int ret = poll(poll_set.data(), poll_set.size(), 1000);
-    if (ret > 0 && (poll_set.back().revents & POLLIN))
-      drain_wake();
+    // update every second
+    int ret = poll(fds.data(), fds.size(), 200);
     if (ret < 0) {
       // Record to logger
       break;
@@ -278,28 +273,21 @@ void GameRoom::run() {
       continue;
     }
 
-    // Iterate the poll snapshot; fds itself shrinks as players leave,
-    // so the index into fds is looked up by fd value each time
-    // (snapshot indices no longer match fds after a removal).
-    for (int i = 0; i + 1 < static_cast<int>(poll_set.size()); ++i) {
-      if (!(poll_set[i].revents & (POLLIN | POLLHUP | POLLERR))) {
+    for (int i = 0; i < fds.size(); ++i) {
+      auto &fd = fds.at(i);
+      if (!(fd.revents & (POLLIN | POLLHUP | POLLERR))) {
         continue;
       }
-      const int connfd = poll_set[i].fd;
-      int idx = -1;
-      for (int j = 0; j < static_cast<int>(fds.size()); ++j) {
-        if (fds[j].fd == connfd) {
-          idx = j;
-          break;
-        }
-      }
-      if (idx < 0)
-        continue; // already removed earlier in this batch
 
-      int valread = recv(connfd, &pkt_in, 256, MSG_PEEK);
+      int valread = recv(fd.fd, &pkt_in, 256, MSG_PEEK);
       if (valread == 0) {
-        // User leave
-        user_leave(idx);
+        // User disconnected: leave and close the socket, otherwise
+        // the fd leaks for the life of the process. Capture the fd
+        // first: user_leave erases this entry, invalidating `fd`.
+        const int leaving_fd = fd.fd;
+        user_leave(i);
+        close(leaving_fd);
+        --i;
         if (fds.empty()) {
           state.stage = GameStage::END;
           break;
@@ -307,7 +295,10 @@ void GameRoom::run() {
         continue;
       } else if (valread < 0) {
         if (errno != EAGAIN && errno != EWOULDBLOCK) {
-          user_leave(idx);
+          const int leaving_fd = fd.fd;
+          user_leave(i);
+          close(leaving_fd);
+          --i;
           if (fds.empty()) {
             state.stage = GameStage::END;
             break;
@@ -320,16 +311,17 @@ void GameRoom::run() {
       }
 
       // start to read
-      valread = recv(connfd, &pkt_in, 256, 0);
+      valread = recv(fd.fd, &pkt_in, 256, 0);
       SLOG("[GameRoom][run] room_id=%u recv fd=%d bytes=%d cmd=%u\n", room_id,
-             connfd, valread, static_cast<unsigned>(pkt_in.cmd));
+             fd.fd, valread, static_cast<unsigned>(pkt_in.cmd));
 
       pkt_out = {};
       pkt_out.cmd = CmdType::NO_MSG;
       bool is_broadcast_pkt = false;
       if (pkt_in.cmd == CmdType::LEAVE_ROOM) {
-        const int leaving_fd = connfd;
-        user_leave(idx);
+        const int leaving_fd = fd.fd;
+        user_leave(i);
+        --i;
 
         NoteMsg transfer{};
         transfer.cmd = CmdType::NOTIFY;
@@ -345,9 +337,9 @@ void GameRoom::run() {
         continue;
       } else if (pkt_in.cmd == CmdType::CHAT) {
         is_broadcast_pkt = true;
-        chat_msg(connfd, &pkt_in, &pkt_out);
+        chat_msg(fd.fd, &pkt_in, &pkt_out);
       } else if (state.stage == GameStage::WAITING)
-        is_broadcast_pkt = preparing(connfd, &pkt_in, &pkt_out);
+        is_broadcast_pkt = preparing(fd.fd, &pkt_in, &pkt_out);
       else if (state.stage == GameStage::END) {
         // Notice that since thread hold one shared ptr to this obj
         // there is no UAF problem with self destroying
@@ -355,7 +347,7 @@ void GameRoom::run() {
         close_room(false);
         return;
       } else {
-        is_broadcast_pkt = game(connfd, &pkt_in, &pkt_out);
+        is_broadcast_pkt = game(fd.fd, &pkt_in, &pkt_out);
       }
 
       if (pkt_out.cmd == CmdType::NO_MSG)
@@ -365,7 +357,7 @@ void GameRoom::run() {
         for (auto &x : fds)
           send(x.fd, &pkt_out, 256, MSG_NOSIGNAL);
       else
-        send(connfd, &pkt_out, 256, MSG_NOSIGNAL);
+        send(fd.fd, &pkt_out, 256, MSG_NOSIGNAL);
     }
 
     if (running_.load() && (state.stage == GameStage::BID_PROPERTY ||
