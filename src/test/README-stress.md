@@ -95,3 +95,21 @@ stage3 細節（修正 generator 自身 O(rooms×bots) 掃描後重跑）：
 **容量達標**；主要代價是 lobby 延遲（list RTT p95 ~0.9 s）與
 連線建立延遲（p95 ~1.2 s）。若要改善體驗，優先序：
 backlog → lobby epoll/減 log → LIST_ROOM 分頁 → id 加寬。
+
+## 兩台機器實測（2026-12-12）
+
+server 在 10.0.0.126:8888（另一台 Oracle VM），generator 在
+agent-vm2（10.0.0.96）以 `--host 10.0.0.126` 連入，同子網 ping
+0.44 ms。注意 Oracle 映像預設 iptables 只放行 SSH，其餘 REJECT，
+8888 規則必須插在 REJECT 之前（`iptables -I INPUT 1 -p tcp
+--dport 8888 -j ACCEPT`），append 在 REJECT 後面不會生效。
+
+5000 連線 / 2000 active / 300 房 / 90 s / ramp 500：
+
+- 連線 5000 全數建立、0 失敗、0 斷線；90 s 內完成約 700 局。
+- connect p50 7.2 ms、p95 83 ms（同機版 p50 92 ms / p95 1199 ms，
+  分開兩台後 accept 路徑明顯改善）。
+- LIST_ROOM RTT p50 91 ms（同機 391 ms）、p95 986 ms、p99 3.3 s：
+  中位數大幅改善，但尾端延遲仍在，lobby thread 仍是瓶頸。
+- 出現 75 個 ERROR_MSG（同機版為 0），疑似高負載下 bot 重開房間
+  時的加入/出價競態；無斷線、遊戲持續完成，待進一步定位。

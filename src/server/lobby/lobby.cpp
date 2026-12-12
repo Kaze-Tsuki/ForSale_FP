@@ -1,4 +1,5 @@
 #include "lobby.hpp"
+#include "server_log.hpp"
 #include "../context/context.hpp"
 #include "../game/game.hpp"
 #include "data/command.hpp"
@@ -18,18 +19,18 @@
 #include <unistd.h>
 
 LobbyPool::LobbyPool(ServerContext *ctx) : ctx_(ctx), push_counter(0) {
-  printf("[LobbyPool][init] start\n");
+  SLOG("[LobbyPool][init] start\n");
   for (int i = 0; i < LOBBY_THREAD_AMOUNT; i++) {
     auto lobby = std::make_shared<Lobby>(ctx);
     pool.push_back(lobby);
     lobby->start();
   }
-  printf("[LobbyPool][init] end\n");
+  SLOG("[LobbyPool][init] end\n");
 }
 
 LobbyPool::~LobbyPool() {
   stop_all();
-  printf("[LobbyPool][deconstruct] All thread closed\n");
+  SLOG("[LobbyPool][deconstruct] All thread closed\n");
 }
 
 void LobbyPool::stop_all() {
@@ -68,19 +69,17 @@ void Lobby::stop() {
 }
 
 void Lobby::run() {
-  printf("[Lobby][thread] start\n");
-  fflush(stdout);
+  SLOG("[Lobby][thread] start\n");
   while (1) {
     while (!ev_qu_.is_empty()) {
       RoomComm msg = ev_qu_.get();
       if (msg.ev == RoomEvent::NORMMAL_CONNECTION) {
         pollfds.push_back(pollfd{msg.connfd, POLLIN, 0});
-        printf("[Lobby] added fd=%d to lobby poll list (count=%zu)\n",
+        SLOG("[Lobby] added fd=%d to lobby poll list (count=%zu)\n",
                msg.connfd, pollfds.size());
         // send transfer lobby
         NoteMsg x{CmdType::NOTIFY, NoteType::TRANSFER_LOBBY};
         send(msg.connfd, &x, 256, MSG_NOSIGNAL);
-        fflush(stdout);
       }
     }
     // update every second
@@ -117,9 +116,8 @@ void Lobby::run() {
       RawPacket pkt_in, pkt_out;
       memcpy(&pkt_in, buffer.data(), sizeof(pkt_in));
       buffer.clear();
-      printf("[Lobby] recv fd=%d bytes=%d cmd=%u\n", fd, valread,
+      SLOG("[Lobby] recv fd=%d bytes=%d cmd=%u\n", fd, valread,
              static_cast<unsigned>(pkt_in.cmd));
-      fflush(stdout);
 
       if (process_pkt(fd, &pkt_in, &pkt_out)) {
         // fd transferred to a game room
@@ -176,9 +174,8 @@ bool Lobby::process_pkt(int fd, RawPacket *in, RawPacket *out) {
       // Room exists but is not accepting new players: the game has
       // already started (or the room is closing). A disconnected
       // player gets back in with their user token via LOGIN/rejoin.
-      printf("[Lobby] ENTER_ROOM not accepting fd=%d room_id=%u\n", fd,
+      SLOG("[Lobby] ENTER_ROOM not accepting fd=%d room_id=%u\n", fd,
              r->room_id);
-      fflush(stdout);
       memset(out, 0, sizeof(*out));
       NoteMsg *err = reinterpret_cast<NoteMsg *>(out);
       err->cmd = CmdType::ERROR_MSG;
@@ -189,9 +186,8 @@ bool Lobby::process_pkt(int fd, RawPacket *in, RawPacket *out) {
       return false;
     }
 
-    printf("[Lobby] ENTER_ROOM rejected from fd=%d room_id=%u\n", fd,
+    SLOG("[Lobby] ENTER_ROOM rejected from fd=%d room_id=%u\n", fd,
            r->room_id);
-    fflush(stdout);
     memset(out, 0, sizeof(*out));
     NoteMsg *err = reinterpret_cast<NoteMsg *>(out);
     err->cmd = CmdType::ERROR_MSG;
@@ -217,12 +213,10 @@ bool Lobby::process_pkt(int fd, RawPacket *in, RawPacket *out) {
     }
     if (room && room->push_event({RoomEvent::REJOIN_CONNECTION, fd,
                                    static_cast<uint16_t>(uid)})) {
-      printf("[Lobby] rejoin fd=%d uid=%ld\n", fd, uid);
-      fflush(stdout);
+      SLOG("[Lobby] rejoin fd=%d uid=%ld\n", fd, uid);
       return true;
     }
-    printf("[Lobby] rejoin rejected fd=%d token=%s\n", fd, login->uuid);
-    fflush(stdout);
+    SLOG("[Lobby] rejoin rejected fd=%d token=%s\n", fd, login->uuid);
     memset(out, 0, sizeof(*out));
     NoteMsg *err = reinterpret_cast<NoteMsg *>(out);
     err->cmd = CmdType::ERROR_MSG;
@@ -233,18 +227,16 @@ bool Lobby::process_pkt(int fd, RawPacket *in, RawPacket *out) {
   } else if (in->cmd == CmdType::CREATE_ROOM) {
     RoomMsg *ro = (RoomMsg *)in;
 
-    printf("[Lobby] CREATE_ROOM from fd=%d; min=%u max=%u rounds=%u "
+    SLOG("[Lobby] CREATE_ROOM from fd=%d; min=%u max=%u rounds=%u "
            "diff=%d money=%u\n",
            fd, ro->room_set.min_users, ro->room_set.max_users,
            ro->room_set.rounds, ro->room_set.bid_target_amount_diff,
            ro->room_set.money);
-    fflush(stdout);
 
     if (!check_room_rule(&ro->room_set)) {
-      printf("[Lobby] CREATE_ROOM rejected from fd=%d: invalid room "
+      SLOG("[Lobby] CREATE_ROOM rejected from fd=%d: invalid room "
              "settings\n",
              fd);
-      fflush(stdout);
       memset(out, 0, sizeof(*out));
       NoteMsg *err = reinterpret_cast<NoteMsg *>(out);
       err->cmd = CmdType::ERROR_MSG;
@@ -256,23 +248,19 @@ bool Lobby::process_pkt(int fd, RawPacket *in, RawPacket *out) {
 
     // get room id
     uint16_t rid = ctx_->session_mgr_->create_room_id();
-    printf("[Lobby] creating room_id=%u\n", rid);
-    fflush(stdout);
+    SLOG("[Lobby] creating room_id=%u\n", rid);
 
     // create a room
     auto rule = std::make_shared<RoomSetting>(ro->room_set);
     auto room = std::make_shared<GameRoom>(rid, rule, ctx_);
-    printf("[Lobby] registering room_id=%u\n", rid);
-    fflush(stdout);
+    SLOG("[Lobby] registering room_id=%u\n", rid);
 
     ctx_->session_mgr_->reg_room(rid, room);
-    printf("[Lobby] starting room_id=%u fd=%d\n", rid, fd);
-    fflush(stdout);
+    SLOG("[Lobby] starting room_id=%u fd=%d\n", rid, fd);
 
     // create a game room thread
     room->start();
-    printf("[Lobby] room_id=%u started; sending transfer packets\n", rid);
-    fflush(stdout);
+    SLOG("[Lobby] room_id=%u started; sending transfer packets\n", rid);
 
     // push the first user
     bool success = room->push_event({RoomEvent::NORMMAL_CONNECTION, fd});

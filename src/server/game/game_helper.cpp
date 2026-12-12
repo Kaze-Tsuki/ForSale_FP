@@ -4,6 +4,7 @@
 // game state broadcast and error reporting. Split out of game.cpp
 // so the main loop and room lifecycle stay in one place.
 #include "game.hpp"
+#include "server_log.hpp"
 #include "data/command.hpp"
 #include "data/packet.hpp"
 #include "data/status.hpp"
@@ -373,8 +374,7 @@ void GameRoom::finish_game() {
     broadcast_text(msg);
   }
 
-  printf("[GameRoom][finish_game] room_id=%u transitioned to END\n", room_id);
-  fflush(stdout);
+  SLOG("[GameRoom][finish_game] room_id=%u transitioned to END\n", room_id);
 }
 
 bool GameRoom::handle_bid_check(int fd, RawPacket *in, RawPacket *out) {

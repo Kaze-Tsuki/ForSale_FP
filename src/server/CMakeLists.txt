@@ -21,3 +21,17 @@ target_precompile_headers(server_app PRIVATE
 )
 
 target_link_libraries(server_app PRIVATE logger)
+
+# Live console logging (SLOG): on by default except in Release, where
+# per-packet printf + fflush would cost CPU/IO under load.
+if(CMAKE_BUILD_TYPE STREQUAL "Release")
+  set(FORSALE_LIVE_LOG_DEFAULT OFF)
+else()
+  set(FORSALE_LIVE_LOG_DEFAULT ON)
+endif()
+option(FORSALE_LIVE_LOG "Enable live printf logging in the server"
+       ${FORSALE_LIVE_LOG_DEFAULT})
+if(FORSALE_LIVE_LOG)
+  target_compile_definitions(server_app PRIVATE FORSALE_LIVE_LOG)
+endif()
+message(STATUS "Server live log: ${FORSALE_LIVE_LOG}")

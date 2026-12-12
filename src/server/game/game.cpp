@@ -1,4 +1,5 @@
 #include "game.hpp"
+#include "server_log.hpp"
 #include "../lobby/lobby.hpp"
 #include "data/command.hpp"
 #include "data/packet.hpp"
@@ -91,8 +92,7 @@ GameRoom::GameRoom(int room_id, std::shared_ptr<RoomSetting> rule,
                    ServerContext *ctx)
     : config(rule), ctx_(ctx), room_id(room_id), rng_(std::random_device{}()) {
   // Room reg is done by lobby
-  printf("[GameRoom][construct] room_id=%d\n", room_id);
-  fflush(stdout);
+  SLOG("[GameRoom][construct] room_id=%d\n", room_id);
 
   users.reserve(rule->max_users);
 
@@ -106,16 +106,13 @@ GameRoom::~GameRoom() {
 }
 
 void GameRoom::start() {
-  printf("[GameRoom][start] room_id=%u\n", room_id);
-  fflush(stdout);
+  SLOG("[GameRoom][start] room_id=%u\n", room_id);
   auto self = shared_from_this();
-  printf("[GameRoom][start] shared_from_this ok\n");
-  fflush(stdout);
+  SLOG("[GameRoom][start] shared_from_this ok\n");
 
   // create thread worker
   worker_ = std::thread([self]() { self->run(); });
-  printf("[GameRoom][start] worker thread launched\n");
-  fflush(stdout);
+  SLOG("[GameRoom][start] worker thread launched\n");
 }
 
 void GameRoom::stop() {
@@ -183,16 +180,14 @@ bool GameRoom::handle_rejoin(int fd, int uid) {
   }
   if (!in_poll_list)
     fds.push_back({fd, POLLIN, 0});
-  printf("[GameRoom][handle_rejoin] uid=%d rejoined room_id=%u fd=%d\n", uid,
+  SLOG("[GameRoom][handle_rejoin] uid=%d rejoined room_id=%u fd=%d\n", uid,
          room_id, fd);
-  fflush(stdout);
   return true;
 }
 
 void GameRoom::run() {
   // handle fds & event queue events
-  printf("[GameRoom][run] room_id=%u enter run loop\n", room_id);
-  fflush(stdout);
+  SLOG("[GameRoom][run] room_id=%u enter run loop\n", room_id);
 
   while (state.stage != GameStage::END && running_.load()) {
     while (!ev_qu_.is_empty()) {
@@ -202,9 +197,8 @@ void GameRoom::run() {
         if (get_user(msg.connfd) >= 0) {
           // Duplicate ENTER_ROOM for a connection already in this room:
           // ignore it instead of creating a ghost player.
-          printf("[GameRoom][run] duplicate connection fd=%d ignored\n",
+          SLOG("[GameRoom][run] duplicate connection fd=%d ignored\n",
                  msg.connfd);
-          fflush(stdout);
         } else if (state.stage != GameStage::WAITING) {
           // ENTER_ROOM after the game has started: new players cannot
           // join mid-game (their index would fall outside the per-game
@@ -311,9 +305,8 @@ void GameRoom::run() {
 
       // start to read
       valread = recv(fd.fd, &pkt_in, 256, 0);
-      printf("[GameRoom][run] room_id=%u recv fd=%d bytes=%d cmd=%u\n", room_id,
+      SLOG("[GameRoom][run] room_id=%u recv fd=%d bytes=%d cmd=%u\n", room_id,
              fd.fd, valread, static_cast<unsigned>(pkt_in.cmd));
-      fflush(stdout);
 
       pkt_out = {};
       pkt_out.cmd = CmdType::NO_MSG;
@@ -506,22 +499,19 @@ int GameRoom::prepared_count() const {
 bool GameRoom::register_user(int fd) {
   if (get_user(fd) >= 0)
     return false;
-  printf(
+  SLOG(
       "[GameRoom][register_user] before register fd=%d room_id=%u users=%lu\n",
       fd, room_id, users.size());
-  fflush(stdout);
   users.push_back({});
   player_ready.push_back(false);
   users[users.size() - 1].fd = fd;
   users[users.size() - 1].user_id = ctx_->session_mgr_->create_user_id();
-  printf("[GameRoom][register_user] created uid=%u fd=%d\n",
+  SLOG("[GameRoom][register_user] created uid=%u fd=%d\n",
          users[users.size() - 1].user_id, fd);
-  fflush(stdout);
   ctx_->session_mgr_->reg_user(users[users.size() - 1].user_id,
                                shared_from_this());
-  printf("[GameRoom][register_user] registered uid=%u; users=%lu\n",
+  SLOG("[GameRoom][register_user] registered uid=%u; users=%lu\n",
          users[users.size() - 1].user_id, users.size());
-  fflush(stdout);
   return true;
 }
 
@@ -686,7 +676,6 @@ void GameRoom::init_game() {
   broadcast_text(msg);
   send_game_state();
 
-  printf("[GameRoom][init_game] room_id=%u started players=%zu rounds=%u\n",
+  SLOG("[GameRoom][init_game] room_id=%u started players=%zu rounds=%u\n",
          room_id, num_users, config->rounds);
-  fflush(stdout);
 }

@@ -1,4 +1,5 @@
 #include "context.hpp"
+#include "server_log.hpp"
 #include "../game/game.hpp"
 #include "../lobby/lobby.hpp"
 #include "data/status.hpp"
@@ -45,11 +46,11 @@ uint16_t feistel_decode(uint16_t x, const uint8_t keys[4]) {
 }
 
 SessionManager::SessionManager() : room_id_(0), user_id_(0) {
-  printf("[SessionManager][init] finished\n");
+  SLOG("[SessionManager][init] finished\n");
 }
 
 SessionManager::~SessionManager() {
-  printf("[SessionManager][deconstruct] finished\n");
+  SLOG("[SessionManager][deconstruct] finished\n");
   // TODO: race condition of global resource deconstruct first
 }
 
@@ -118,15 +119,15 @@ void SessionManager::stop_all() {
 ServerContext::ServerContext()
     : session_mgr_(std::make_shared<SessionManager>()),
       lobby_pool_(std::make_shared<LobbyPool>(this)) {
-  printf("[ServerContext][init] finished\n");
+  SLOG("[ServerContext][init] finished\n");
 }
 
 ServerContext::~ServerContext() {
-  printf("[ServerContext][deconstruct] start\n");
+  SLOG("[ServerContext][deconstruct] start\n");
   // broadcast shutdown
   session_mgr_->stop_all();
   lobby_pool_->stop_all();
-  printf("[ServerContext][deconstruct] All clear\n");
+  SLOG("[ServerContext][deconstruct] All clear\n");
 }
 
 std::shared_ptr<const std::vector<RoomInfoBrief>>

@@ -1,5 +1,6 @@
 // network headers
 #include <arpa/inet.h>
+#include "server_log.hpp"
 #include <netinet/in.h>
 #include <sys/socket.h>
 
@@ -21,9 +22,9 @@
 #define PORT 8888
 
 int main() {
-  printf("Program start\n");
+  SLOG("Program start\n");
   auto context = std::make_shared<ServerContext>();
-  printf("Data init complete\n");
+  SLOG("Data init complete\n");
 
   int server_fd;
   ssize_t valread;
@@ -57,7 +58,7 @@ int main() {
     exit(EXIT_FAILURE);
   }
 
-  printf("Socket setup ok\n");
+  SLOG("Socket setup ok\n");
 
   while (1) {
     int connfd = accept(server_fd, (struct sockaddr *)&address, &addrlen);
@@ -65,7 +66,7 @@ int main() {
       perror("Accept failed");
       continue;
     }
-    printf("Client %d connected\n", connfd);
+    SLOG("Client %d connected\n", connfd);
     context->lobby_pool_->push_connection(
         {RoomEvent::NORMMAL_CONNECTION, connfd});
   }
