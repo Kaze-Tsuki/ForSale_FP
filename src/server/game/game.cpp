@@ -278,17 +278,28 @@ void GameRoom::run() {
       continue;
     }
 
-    for (int i = 0; i < fds.size(); ++i) {
-      auto &fd = fds.at(i);
+    // Iterate the poll snapshot; fds itself shrinks as players leave,
+    // so the index into fds is looked up by fd value each time
+    // (snapshot indices no longer match fds after a removal).
+    for (int i = 0; i + 1 < static_cast<int>(poll_set.size()); ++i) {
       if (!(poll_set[i].revents & (POLLIN | POLLHUP | POLLERR))) {
         continue;
       }
+      const int connfd = poll_set[i].fd;
+      int idx = -1;
+      for (int j = 0; j < static_cast<int>(fds.size()); ++j) {
+        if (fds[j].fd == connfd) {
+          idx = j;
+          break;
+        }
+      }
+      if (idx < 0)
+        continue; // already removed earlier in this batch
 
-      int valread = recv(fd.fd, &pkt_in, 256, MSG_PEEK);
+      int valread = recv(connfd, &pkt_in, 256, MSG_PEEK);
       if (valread == 0) {
         // User leave
-        user_leave(i);
-        --i;
+        user_leave(idx);
         if (fds.empty()) {
           state.stage = GameStage::END;
           break;
@@ -296,8 +307,7 @@ void GameRoom::run() {
         continue;
       } else if (valread < 0) {
         if (errno != EAGAIN && errno != EWOULDBLOCK) {
-          user_leave(i);
-          --i;
+          user_leave(idx);
           if (fds.empty()) {
             state.stage = GameStage::END;
             break;
@@ -310,17 +320,16 @@ void GameRoom::run() {
       }
 
       // start to read
-      valread = recv(fd.fd, &pkt_in, 256, 0);
+      valread = recv(connfd, &pkt_in, 256, 0);
       SLOG("[GameRoom][run] room_id=%u recv fd=%d bytes=%d cmd=%u\n", room_id,
-             fd.fd, valread, static_cast<unsigned>(pkt_in.cmd));
+             connfd, valread, static_cast<unsigned>(pkt_in.cmd));
 
       pkt_out = {};
       pkt_out.cmd = CmdType::NO_MSG;
       bool is_broadcast_pkt = false;
       if (pkt_in.cmd == CmdType::LEAVE_ROOM) {
-        const int leaving_fd = fd.fd;
-        user_leave(i);
-        --i;
+        const int leaving_fd = connfd;
+        user_leave(idx);
 
         NoteMsg transfer{};
         transfer.cmd = CmdType::NOTIFY;
@@ -336,9 +345,9 @@ void GameRoom::run() {
         continue;
       } else if (pkt_in.cmd == CmdType::CHAT) {
         is_broadcast_pkt = true;
-        chat_msg(fd.fd, &pkt_in, &pkt_out);
+        chat_msg(connfd, &pkt_in, &pkt_out);
       } else if (state.stage == GameStage::WAITING)
-        is_broadcast_pkt = preparing(fd.fd, &pkt_in, &pkt_out);
+        is_broadcast_pkt = preparing(connfd, &pkt_in, &pkt_out);
       else if (state.stage == GameStage::END) {
         // Notice that since thread hold one shared ptr to this obj
         // there is no UAF problem with self destroying
@@ -346,7 +355,7 @@ void GameRoom::run() {
         close_room(false);
         return;
       } else {
-        is_broadcast_pkt = game(fd.fd, &pkt_in, &pkt_out);
+        is_broadcast_pkt = game(connfd, &pkt_in, &pkt_out);
       }
 
       if (pkt_out.cmd == CmdType::NO_MSG)
@@ -356,7 +365,7 @@ void GameRoom::run() {
         for (auto &x : fds)
           send(x.fd, &pkt_out, 256, MSG_NOSIGNAL);
       else
-        send(fd.fd, &pkt_out, 256, MSG_NOSIGNAL);
+        send(connfd, &pkt_out, 256, MSG_NOSIGNAL);
     }
 
     if (running_.load() && (state.stage == GameStage::BID_PROPERTY ||
