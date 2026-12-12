@@ -6,6 +6,7 @@
 
 #include <sys/eventfd.h>
 #include <sys/poll.h>
+#include <sys/resource.h>
 
 #include <errno.h>
 #include <time.h>
@@ -28,6 +29,20 @@
 #define LISTEN_BACKLOG 4096
 
 int main() {
+  // Raise the fd soft limit: a default 1024 cap silently strangles
+  // accept() at ~1000 clients (EMFILE) while TCP connects still
+  // succeed in the backlog, so clients hang without TRANSFER_LOBBY.
+  struct rlimit rl;
+  if (getrlimit(RLIMIT_NOFILE, &rl) == 0) {
+    const rlim_t want = 65536;
+    if (rl.rlim_cur < want) {
+      rl.rlim_cur = rl.rlim_max < want ? rl.rlim_max : want;
+      setrlimit(RLIMIT_NOFILE, &rl);
+    }
+    if (rl.rlim_cur < 8192)
+      SLOG_WARN("fd soft limit is only %lu; many clients will fail\n",
+                (unsigned long)rl.rlim_cur);
+  }
   SLOG("Program start\n");
   auto context = std::make_shared<ServerContext>();
   SLOG("Data init complete\n");
