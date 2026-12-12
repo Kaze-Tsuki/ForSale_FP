@@ -23,7 +23,8 @@ target_precompile_headers(server_app PRIVATE
 target_link_libraries(server_app PRIVATE logger)
 
 # Live console logging (SLOG): on by default except in Release, where
-# per-packet printf + fflush would cost CPU/IO under load.
+# SLOG info lines are compiled out and only SLOG_WARN / SLOG_ERROR
+# reach the Logger file, keeping per-packet log cost off the hot path.
 if(CMAKE_BUILD_TYPE STREQUAL "Release")
   set(FORSALE_LIVE_LOG_DEFAULT OFF)
 else()

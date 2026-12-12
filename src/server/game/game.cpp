@@ -197,7 +197,7 @@ void GameRoom::run() {
         if (get_user(msg.connfd) >= 0) {
           // Duplicate ENTER_ROOM for a connection already in this room:
           // ignore it instead of creating a ghost player.
-          SLOG("[GameRoom][run] duplicate connection fd=%d ignored\n",
+          SLOG_WARN("[GameRoom][run] duplicate connection fd=%d ignored\n",
                  msg.connfd);
         } else if (state.stage != GameStage::WAITING) {
           // ENTER_ROOM after the game has started: new players cannot

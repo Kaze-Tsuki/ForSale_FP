@@ -174,7 +174,7 @@ bool Lobby::process_pkt(int fd, RawPacket *in, RawPacket *out) {
       // Room exists but is not accepting new players: the game has
       // already started (or the room is closing). A disconnected
       // player gets back in with their user token via LOGIN/rejoin.
-      SLOG("[Lobby] ENTER_ROOM not accepting fd=%d room_id=%u\n", fd,
+      SLOG_WARN("[Lobby] ENTER_ROOM not accepting fd=%d room_id=%u\n", fd,
              r->room_id);
       memset(out, 0, sizeof(*out));
       NoteMsg *err = reinterpret_cast<NoteMsg *>(out);
@@ -186,7 +186,7 @@ bool Lobby::process_pkt(int fd, RawPacket *in, RawPacket *out) {
       return false;
     }
 
-    SLOG("[Lobby] ENTER_ROOM rejected from fd=%d room_id=%u\n", fd,
+    SLOG_WARN("[Lobby] ENTER_ROOM rejected from fd=%d room_id=%u\n", fd,
            r->room_id);
     memset(out, 0, sizeof(*out));
     NoteMsg *err = reinterpret_cast<NoteMsg *>(out);
@@ -216,7 +216,7 @@ bool Lobby::process_pkt(int fd, RawPacket *in, RawPacket *out) {
       SLOG("[Lobby] rejoin fd=%d uid=%ld\n", fd, uid);
       return true;
     }
-    SLOG("[Lobby] rejoin rejected fd=%d token=%s\n", fd, login->uuid);
+    SLOG_WARN("[Lobby] rejoin rejected fd=%d token=<redacted>\n", fd);
     memset(out, 0, sizeof(*out));
     NoteMsg *err = reinterpret_cast<NoteMsg *>(out);
     err->cmd = CmdType::ERROR_MSG;
@@ -234,7 +234,7 @@ bool Lobby::process_pkt(int fd, RawPacket *in, RawPacket *out) {
            ro->room_set.money);
 
     if (!check_room_rule(&ro->room_set)) {
-      SLOG("[Lobby] CREATE_ROOM rejected from fd=%d: invalid room "
+      SLOG_WARN("[Lobby] CREATE_ROOM rejected from fd=%d: invalid room "
              "settings\n",
              fd);
       memset(out, 0, sizeof(*out));

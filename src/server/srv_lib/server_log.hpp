@@ -2,25 +2,38 @@
 
 #include <cstdio>
 
-// Server diagnostic logging. Every printf-style message in the server
-// goes through SLOG so the destination is a compile-time choice:
+// Server diagnostic logging. printf-style messages in the server go
+// through these macros so the destination is a compile-time choice:
 //
-//   * Live log ON (Debug default): printf to stdout + fflush, for
-//     watching the server while developing.
-//   * Live log OFF (Release default): the same messages go to the
-//     Logger singleton (logs/yy-mm-dd-hh.log) instead of the
-//     terminal, so a release server does not spray live log lines
-//     (per-packet printf + fflush costs CPU/IO under load; see
-//     src/test/README-stress.md).
+//   * Live log ON (Debug default): SLOG prints to stdout and
+//     SLOG_WARN / SLOG_ERROR print to stderr, each followed by fflush,
+//     for watching the server while developing.
+//   * Live log OFF (Release default): SLOG is compiled out entirely
+//     (its arguments are not evaluated), so per-connection and
+//     per-packet info lines cost nothing and never touch the Logger.
+//     Only SLOG_WARN / SLOG_ERROR are written, through the Logger
+//     singleton (logs/yy-mm-dd-hh.log). Under load this keeps the
+//     Logger mutex + per-line flush off the hot path; see
+//     src/test/README-stress.md.
 //
 // Controlled by the FORSALE_LIVE_LOG CMake option:
-//   cmake -S . -B build -DCMAKE_BUILD_TYPE=Release   # Logger file
-//   cmake -S . -B build -DFORSALE_LIVE_LOG=ON        # force stdout
+//   cmake -S . -B build -DCMAKE_BUILD_TYPE=Release   # warn/error to Logger
+//   cmake -S . -B build -DFORSALE_LIVE_LOG=ON        # force live log
 #if defined(FORSALE_LIVE_LOG)
 #define SLOG(...)                                                        \
   do {                                                                   \
     std::printf(__VA_ARGS__);                                            \
     std::fflush(stdout);                                                 \
+  } while (0)
+#define SLOG_WARN(...)                                                   \
+  do {                                                                   \
+    std::fprintf(stderr, __VA_ARGS__);                                   \
+    std::fflush(stderr);                                                 \
+  } while (0)
+#define SLOG_ERROR(...)                                                  \
+  do {                                                                   \
+    std::fprintf(stderr, __VA_ARGS__);                                   \
+    std::fflush(stderr);                                                 \
   } while (0)
 #else
 #include "logger.hpp"
@@ -29,7 +42,7 @@
 #include <cstring>
 
 namespace server_log_detail {
-inline void write(const char *format, ...) {
+inline void write(LogLevel level, const char *format, ...) {
   char buffer[512];
   va_list args;
   va_start(args, format);
@@ -40,9 +53,15 @@ inline void write(const char *format, ...) {
                         buffer[length - 1] == '\r'))
     buffer[--length] = '\0';
   if (length > 0)
-    Logger::instance().log(LogLevel::Info, "server", buffer);
+    Logger::instance().log(level, "server", buffer);
 }
 } // namespace server_log_detail
 
-#define SLOG(...) ::server_log_detail::write(__VA_ARGS__)
+#define SLOG(...)                                                        \
+  do {                                                                   \
+  } while (0)
+#define SLOG_WARN(...)                                                   \
+  ::server_log_detail::write(LogLevel::Warning, __VA_ARGS__)
+#define SLOG_ERROR(...)                                                  \
+  ::server_log_detail::write(LogLevel::Error, __VA_ARGS__)
 #endif

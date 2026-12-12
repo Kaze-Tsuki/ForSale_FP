@@ -7,6 +7,7 @@
 #include <sys/eventfd.h>
 #include <sys/poll.h>
 
+#include <errno.h>
 #include <memory>
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,6 +21,10 @@
 #include "srv_lib/room.hpp"
 
 #define PORT 8888
+// Burst connects (e.g. server open) should queue in the kernel
+// instead of being refused while the single accept loop hands
+// fds to the lobby pool.
+#define LISTEN_BACKLOG 4096
 
 int main() {
   SLOG("Program start\n");
@@ -32,7 +37,7 @@ int main() {
   socklen_t addrlen = sizeof(address);
 
   if ((server_fd = socket(AF_INET, SOCK_STREAM, 0)) < 0) {
-    perror("socket failed\n");
+    SLOG_ERROR("socket failed: %s\n", strerror(errno));
     exit(EXIT_FAILURE);
   }
 
@@ -43,18 +48,18 @@ int main() {
 
   int opt = 1;
   if (setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt)) < 0) {
-    perror("setsockopt(SO_REUSEADDR) failed");
+    SLOG_ERROR("setsockopt(SO_REUSEADDR) failed: %s\n", strerror(errno));
     close(server_fd);
     exit(1);
   }
 
   if (bind(server_fd, (struct sockaddr *)&address, sizeof(address)) < 0) {
-    perror("bind error");
+    SLOG_ERROR("bind error: %s\n", strerror(errno));
     exit(EXIT_FAILURE);
   }
 
-  if (listen(server_fd, 100) < 0) {
-    perror("listen failed");
+  if (listen(server_fd, LISTEN_BACKLOG) < 0) {
+    SLOG_ERROR("listen failed: %s\n", strerror(errno));
     exit(EXIT_FAILURE);
   }
 
@@ -63,7 +68,7 @@ int main() {
   while (1) {
     int connfd = accept(server_fd, (struct sockaddr *)&address, &addrlen);
     if (connfd < 0) {
-      perror("Accept failed");
+      SLOG_ERROR("Accept failed: %s\n", strerror(errno));
       continue;
     }
     SLOG("Client %d connected\n", connfd);
