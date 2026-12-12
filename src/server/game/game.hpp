@@ -24,6 +24,8 @@ private:
   GameBoardState state{};
   std::shared_ptr<RoomSetting> config;
   std::vector<GameUserState> users;
+  // Parallel to users; ready state is not encoded in money.
+  std::vector<bool> player_ready;
   ServerContext *ctx_;
   std::vector<struct pollfd> fds;
 
@@ -66,7 +68,8 @@ private:
   void broadcast_text(const char *msg);
   void set_error(RawPacket *out, const char *msg);
 
-  void register_user(int fd);
+  bool register_user(int fd);
+  int prepared_count() const;
   int16_t get_user(int fd);
 
   // idx: index in the fds

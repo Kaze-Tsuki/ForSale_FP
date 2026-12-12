@@ -127,6 +127,10 @@ void GameRoom::handle_rejoin(int fd, int uid) {
     if (status.user_id == uid)
       status.fd = fd;
   }
+  for (auto &entry : fds) {
+    if (entry.fd == fd)
+      return;
+  }
   fds.push_back({fd, POLLIN, 0});
   // TODO: send current state
 }
@@ -141,7 +145,13 @@ void GameRoom::run() {
       RoomComm msg = ev_qu_.get();
       if (msg.ev == RoomEvent::NORMMAL_CONNECTION) {
 
-        if (users.size() >= config->max_users) {
+        if (get_user(msg.connfd) >= 0) {
+          // Duplicate ENTER_ROOM for a connection already in this room:
+          // ignore it instead of creating a ghost player.
+          printf("[GameRoom][run] duplicate connection fd=%d ignored\n",
+                 msg.connfd);
+          fflush(stdout);
+        } else if (users.size() >= config->max_users) {
           ctx_->lobby_pool_->push_connection(msg);
         } else {
           fds.push_back(pollfd{msg.connfd, POLLIN, 0});
@@ -151,12 +161,7 @@ void GameRoom::run() {
           send_rule(msg.connfd, config, room_id);
 
           NoteMsg pkt;
-          int prepared_count = 0;
-          for (auto &x : users) {
-            prepared_count += (x.money > 0);
-          }
-
-          create_ready_msg(&pkt, prepared_count, users.size(),
+          create_ready_msg(&pkt, prepared_count(), users.size(),
                            config->min_users);
           send(msg.connfd, &pkt, 256, MSG_NOSIGNAL);
         }
@@ -300,15 +305,10 @@ bool GameRoom::preparing(int fd, RawPacket *in, RawPacket *out) {
       return false;
     }
 
-    users[idx].money = config->money;
+    player_ready[idx] = true;
 
-    int prepared_count = 0;
-    for (auto &x : users) {
-      prepared_count += (x.money > 0);
-    }
-
-    bool all_ready =
-        create_ready_msg(t, prepared_count, users.size(), config->min_users);
+    bool all_ready = create_ready_msg(t, prepared_count(), users.size(),
+                                      config->min_users);
     if (all_ready) {
       init_game();
       out->cmd = CmdType::NO_MSG;
@@ -407,12 +407,22 @@ void GameRoom::chat_msg(int fd, RawPacket *in, RawPacket *out) {
   memcpy(tmp->name, users[user_idx].name, 50);
 }
 
-void GameRoom::register_user(int fd) {
+int GameRoom::prepared_count() const {
+  int count = 0;
+  for (bool ready : player_ready)
+    count += ready;
+  return count;
+}
+
+bool GameRoom::register_user(int fd) {
+  if (get_user(fd) >= 0)
+    return false;
   printf(
       "[GameRoom][register_user] before register fd=%d room_id=%u users=%lu\n",
       fd, room_id, users.size());
   fflush(stdout);
   users.push_back({});
+  player_ready.push_back(false);
   users[users.size() - 1].fd = fd;
   users[users.size() - 1].user_id = ctx_->session_mgr_->create_user_id();
   printf("[GameRoom][register_user] created uid=%u fd=%d\n",
@@ -423,6 +433,7 @@ void GameRoom::register_user(int fd) {
   printf("[GameRoom][register_user] registered uid=%u; users=%lu\n",
          users[users.size() - 1].user_id, users.size());
   fflush(stdout);
+  return true;
 }
 
 int16_t GameRoom::get_user(int fd) {
@@ -444,15 +455,11 @@ void GameRoom::user_leave(int idx) {
 
       ctx_->session_mgr_->deregister_user(users[user_idx].user_id);
       users.erase(users.begin() + user_idx);
+      player_ready.erase(player_ready.begin() + user_idx);
       // check ready
-      int prepared_count = 0;
-      for (auto &x : users) {
-        prepared_count += (x.money > 0);
-      }
-
       NoteMsg t;
-      bool all_ready =
-          create_ready_msg(&t, prepared_count, users.size(), config->min_users);
+      bool all_ready = create_ready_msg(&t, prepared_count(), users.size(),
+                                        config->min_users);
       for (auto user : users) {
         send(user.fd, &t, 256, MSG_NOSIGNAL);
       }
