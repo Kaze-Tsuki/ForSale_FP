@@ -82,16 +82,21 @@ void Lobby::run() {
         send(msg.connfd, &x, 256, MSG_NOSIGNAL);
       }
     }
-    // update every second
-    int ret = poll(pollfds.data(), pollfds.size(), 1000);
+    // Poll clients plus the wake fd, so a newly queued connection is
+    // picked up immediately instead of after the 1s timeout.
+    std::vector<struct pollfd> poll_set = pollfds;
+    poll_set.push_back(wake_pollfd());
+    int ret = poll(poll_set.data(), poll_set.size(), 1000);
     if (ret < 0) {
       // Record to logger
       break;
     }
     if (ret == 0)
       continue;
+    if (poll_set.back().revents & POLLIN)
+      drain_wake();
     for (int i = 0; i < static_cast<int>(pollfds.size()); ++i) {
-      auto &pollfd = pollfds[i];
+      auto &pollfd = poll_set[i];
       // Only read connections poll() reported readable. Reading every
       // fd in the list blocks this lobby thread on the first silent
       // connection, so enter/rejoin packets from later fds in the

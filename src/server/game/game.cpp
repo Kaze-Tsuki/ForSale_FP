@@ -252,8 +252,14 @@ void GameRoom::run() {
         }
       }
     }
-    // update every second
-    int ret = poll(fds.data(), fds.size(), 1000);
+    // Poll players plus the wake fd, so join/rejoin events are handled
+    // immediately instead of after the 1s timeout. The wake fd stays
+    // out of `fds`, which broadcasts iterate over.
+    std::vector<struct pollfd> poll_set = fds;
+    poll_set.push_back(wake_pollfd());
+    int ret = poll(poll_set.data(), poll_set.size(), 1000);
+    if (ret > 0 && (poll_set.back().revents & POLLIN))
+      drain_wake();
     if (ret < 0) {
       // Record to logger
       break;
@@ -274,7 +280,7 @@ void GameRoom::run() {
 
     for (int i = 0; i < fds.size(); ++i) {
       auto &fd = fds.at(i);
-      if (!(fd.revents & (POLLIN | POLLHUP | POLLERR))) {
+      if (!(poll_set[i].revents & (POLLIN | POLLHUP | POLLERR))) {
         continue;
       }
 
