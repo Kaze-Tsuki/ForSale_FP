@@ -78,7 +78,9 @@ struct Bot {
   bool ready_sent = false;
   bool login_sent = false;
   std::string inbuf;
+  size_t inbuf_offset = 0; // consumed prefix, compacted lazily
   std::string outbuf;
+  size_t outbuf_offset = 0; // sent prefix, compacted lazily
   Clock::time_point connect_started;
   Clock::time_point next_list;
   Clock::time_point next_chat;
@@ -86,6 +88,9 @@ struct Bot {
   bool list_pending = false;
   // Last game-state action key, to avoid acting twice on one state.
   std::string last_action_key;
+  // Diagnostics for ERROR_MSG replies: what this bot last sent.
+  int last_sent_cmd = -1;
+  Clock::time_point last_sent_at;
 };
 
 struct Stats {
@@ -99,6 +104,7 @@ struct Stats {
   long packets_rx = 0;
   long packets_tx = 0;
   long error_msgs = 0;
+  long timeouts = 0; // server auto-pass/auto-play notices seen
   long bids = 0;
   long passes = 0;
   long sells = 0;
@@ -113,6 +119,21 @@ std::vector<Bot> bots;
 std::vector<int> room_ids; // planned room -> server room id, -1 unknown
 std::vector<std::vector<int>> room_members; // planned room -> bot indexes
 int epoll_fd = -1;
+Clock::time_point run_started;
+
+const char *state_name(BotState state) {
+  switch (state) {
+  case BotState::CONNECTING: return "CONNECTING";
+  case BotState::LOBBY: return "LOBBY";
+  case BotState::CREATING: return "CREATING";
+  case BotState::JOINING: return "JOINING";
+  case BotState::IN_ROOM: return "IN_ROOM";
+  case BotState::IN_GAME: return "IN_GAME";
+  case BotState::DONE: return "DONE";
+  case BotState::FAILED: return "FAILED";
+  }
+  return "?";
+}
 
 double ms_since(Clock::time_point t) {
   return std::chrono::duration<double, std::milli>(Clock::now() - t)
@@ -127,7 +148,8 @@ bool set_nonblocking(int fd) {
 void epoll_mod(Bot &bot) {
   epoll_event ev{};
   ev.events = EPOLLIN | EPOLLRDHUP;
-  if (!bot.outbuf.empty() || bot.state == BotState::CONNECTING)
+  if (bot.outbuf_offset < bot.outbuf.size() ||
+      bot.state == BotState::CONNECTING)
     ev.events |= EPOLLOUT;
   ev.data.ptr = &bot;
   epoll_ctl(epoll_fd, EPOLL_CTL_MOD, bot.fd, &ev);
@@ -135,6 +157,9 @@ void epoll_mod(Bot &bot) {
 
 void queue_packet(Bot &bot, const void *packet) {
   bot.outbuf.append(static_cast<const char *>(packet), 256);
+  bot.last_sent_cmd =
+      static_cast<unsigned char>(static_cast<const char *>(packet)[0]);
+  bot.last_sent_at = Clock::now();
   stats.packets_tx++;
   epoll_mod(bot);
 }
@@ -269,6 +294,26 @@ void handle_packet(Bot &bot, const RawPacket &packet) {
         bot.state = BotState::DONE;
         stats.games_finished++;
       }
+    } else if (note.note == NoteType::PURE_TEXT) {
+      if (std::strstr(note.ctrl_msg, "timed out") != nullptr) {
+        stats.timeouts++;
+        int timed_out_id = -1;
+        if (std::sscanf(note.ctrl_msg, "bot%d timed out", &timed_out_id) ==
+                1 &&
+            timed_out_id == bot.id && stats.timeouts <= 200) {
+          std::printf(
+              "[timeout t=%.1fs] bot=%d state=%s room=%d inbuf=%zu "
+              "outbuf=%zu last_sent_cmd=%d last_sent_ago_ms=%.0f "
+              "action_key=%s\n",
+              std::chrono::duration<double>(Clock::now() - run_started)
+                  .count(),
+              bot.id, state_name(bot.state), bot.room_index,
+              bot.inbuf.size() - bot.inbuf_offset,
+              bot.outbuf.size() - bot.outbuf_offset, bot.last_sent_cmd,
+              ms_since(bot.last_sent_at), bot.last_action_key.c_str());
+          std::fflush(stdout);
+        }
+      }
     } else if (note.note == NoteType::TRANSFER_LOBBY) {
       if (bot.state == BotState::IN_GAME) {
         bot.state = BotState::DONE;
@@ -308,9 +353,29 @@ void handle_packet(Bot &bot, const RawPacket &packet) {
       stats.list_rtt_ms.push_back(ms_since(bot.list_sent_at));
     }
     break;
-  case CmdType::ERROR_MSG:
+  case CmdType::ERROR_MSG: {
     stats.error_msgs++;
+    // Keep the first errors visible with enough bot context to tell
+    // which request the server rejected; later ones only count.
+    if (stats.error_msgs <= 50) {
+      const auto &note = reinterpret_cast<const NoteMsg &>(packet);
+      char msg[sizeof(note.ctrl_msg) + 1];
+      std::memcpy(msg, note.ctrl_msg, sizeof(note.ctrl_msg));
+      msg[sizeof(note.ctrl_msg)] = '\0';
+      std::printf(
+          "[error t=%.1fs] bot=%d state=%s room=%d creator=%d "
+          "last_sent_cmd=%d last_sent_ago_ms=%.0f inbuf=%zu action_key=%s msg=%s\n",
+          std::chrono::duration<double>(Clock::now() - run_started)
+              .count(),
+          bot.id, state_name(bot.state), bot.room_index,
+          bot.is_creator ? 1 : 0, bot.last_sent_cmd,
+          ms_since(bot.last_sent_at),
+          bot.inbuf.size() - bot.inbuf_offset,
+          bot.last_action_key.c_str(), msg);
+      std::fflush(stdout);
+    }
     break;
+  }
   default:
     break;
   }
@@ -375,27 +440,45 @@ void on_connect_done(Bot &bot) {
 
 void on_readable(Bot &bot) {
   char chunk[8192];
-  while (true) {
-    ssize_t n = recv(bot.fd, chunk, sizeof(chunk), 0);
-    if (n > 0) {
-      bot.inbuf.append(chunk, static_cast<size_t>(n));
-      while (bot.inbuf.size() >= 256) {
-        RawPacket packet{};
-        std::memcpy(&packet, bot.inbuf.data(), 256);
-        bot.inbuf.erase(0, 256);
-        handle_packet(bot, packet);
-        if (bot.fd < 0)
-          return;
-      }
-    } else if (n == 0) {
-      close_bot(bot, bot.state != BotState::DONE);
-      return;
-    } else {
-      if (errno == EAGAIN || errno == EWOULDBLOCK)
+  // Cap the recv chunks per call: epoll is level-triggered, so a
+  // bot with a deep socket backlog is reported again next loop.
+  // Draining one fast room's bot until EAGAIN starves the other
+  // bots for seconds, and their delayed bids then hit the server's
+  // 30 s turn timeout (auto-pass), producing ERROR_MSG replies when
+  // the stale bid/sell finally arrives.
+  int budget = 4; // recv chunks per call
+  while (budget > 0) {
+    if (bot.inbuf.size() - bot.inbuf_offset < 256) {
+      budget--;
+      ssize_t n = recv(bot.fd, chunk, sizeof(chunk), 0);
+      if (n > 0) {
+        bot.inbuf.append(chunk, static_cast<size_t>(n));
+      } else if (n == 0) {
+        close_bot(bot, bot.state != BotState::DONE);
         return;
-      close_bot(bot, true);
-      return;
+      } else {
+        if (errno == EAGAIN || errno == EWOULDBLOCK)
+          break;
+        close_bot(bot, true);
+        return;
+      }
     }
+    while (bot.inbuf.size() - bot.inbuf_offset >= 256) {
+      RawPacket packet{};
+      std::memcpy(&packet, bot.inbuf.data() + bot.inbuf_offset, 256);
+      bot.inbuf_offset += 256;
+      handle_packet(bot, packet);
+      if (bot.fd < 0)
+        return;
+    }
+  }
+  // Compact the consumed prefix once, instead of erasing per packet.
+  if (bot.inbuf_offset == bot.inbuf.size()) {
+    bot.inbuf.clear();
+    bot.inbuf_offset = 0;
+  } else if (bot.inbuf_offset >= 8192) {
+    bot.inbuf.erase(0, bot.inbuf_offset);
+    bot.inbuf_offset = 0;
   }
 }
 
@@ -405,17 +488,21 @@ void on_writable(Bot &bot) {
     if (bot.fd < 0)
       return;
   }
-  while (!bot.outbuf.empty()) {
-    ssize_t n = send(bot.fd, bot.outbuf.data(), bot.outbuf.size(),
-                     MSG_NOSIGNAL);
+  while (bot.outbuf_offset < bot.outbuf.size()) {
+    ssize_t n = send(bot.fd, bot.outbuf.data() + bot.outbuf_offset,
+                     bot.outbuf.size() - bot.outbuf_offset, MSG_NOSIGNAL);
     if (n > 0) {
-      bot.outbuf.erase(0, static_cast<size_t>(n));
+      bot.outbuf_offset += static_cast<size_t>(n);
     } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
       break;
     } else {
       close_bot(bot, true);
       return;
     }
+  }
+  if (bot.outbuf_offset == bot.outbuf.size()) {
+    bot.outbuf.clear();
+    bot.outbuf_offset = 0;
   }
   epoll_mod(bot);
 }
@@ -445,14 +532,14 @@ void report(const char *tag, double elapsed_sec) {
   std::printf(
       "[%s t=%.0fs] conn_ok=%ld conn_fail=%ld rooms=%ld joined=%ld "
       "in_game=%ld in_room=%ld lobby=%ld done=%ld failed=%ld "
-      "games_started=%ld games_finished=%ld errors=%ld disconnects=%ld "
+      "games_started=%ld games_finished=%ld errors=%ld timeouts=%ld disconnects=%ld "
       "rx=%ld tx=%ld bid=%ld pass=%ld sell=%ld chat=%ld "
       "connect_ms p50=%.1f p95=%.1f max=%.1f | list_rtt_ms n=%zu "
       "p50=%.1f p95=%.1f p99=%.1f max=%.1f\n",
       tag, elapsed_sec, stats.connect_ok, stats.connect_fail,
       stats.rooms_created, stats.joined, in_game, in_room, lobby, done,
       failed, stats.games_started, stats.games_finished,
-      stats.error_msgs, stats.disconnects, stats.packets_rx,
+      stats.error_msgs, stats.timeouts, stats.disconnects, stats.packets_rx,
       stats.packets_tx, stats.bids, stats.passes, stats.sells,
       stats.chats, percentile(stats.connect_ms, 0.50),
       percentile(stats.connect_ms, 0.95),
@@ -616,6 +703,7 @@ int main(int argc, char **argv) {
   }
 
   auto started = Clock::now();
+  run_started = started;
   auto deadline = started + std::chrono::seconds(opt.duration_sec);
   auto next_report =
       started + std::chrono::seconds(opt.report_interval_sec);
