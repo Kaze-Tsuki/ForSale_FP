@@ -66,6 +66,9 @@ int TuiApp::run() {
   cbreak();
   noecho();
   keypad(stdscr, TRUE);
+  set_escdelay(25); // Esc must cancel prompts at once, not after the
+                    // default 1s escape-sequence wait (which also
+                    // garbles the next keypress)
   mousemask(ALL_MOUSE_EVENTS, nullptr);
   curs_set(0); // lobby starts in button mode
   colors_ = has_colors();
@@ -316,12 +319,13 @@ void TuiApp::draw_all() {
   int sep_x = getbegx(side_) - 1;
   if (sep_x >= 0 && sep_x < COLS)
     mvwvline(stdscr, 1, sep_x, '|', getmaxy(main_));
-  refresh();
-  wrefresh(header_);
-  wrefresh(main_);
-  wrefresh(side_);
-  wrefresh(hint_);
-  wrefresh(input_win_); // last: leaves the cursor in the input line
+  wnoutrefresh(stdscr);
+  wnoutrefresh(header_);
+  wnoutrefresh(main_);
+  wnoutrefresh(side_);
+  wnoutrefresh(hint_);
+  wnoutrefresh(input_win_); // last: leaves the cursor in the input line
+  doupdate();
 }
 
 void TuiApp::draw_header() {
@@ -433,11 +437,15 @@ void TuiApp::draw_side_lobby() {
     }
   }
   ++y;
-  if (lobby_profile_ >= 1 &&
-      lobby_profile_ <= static_cast<long>(config_.settings.size())) {
-    const auto &setting = config_.settings[lobby_profile_ - 1];
+  if (lobby_profile_ >= 1) {
+    bool exists =
+        lobby_profile_ <= static_cast<long>(config_.settings.size());
+    RoomConfig fallback;
+    const auto &setting =
+        exists ? config_.settings[lobby_profile_ - 1] : fallback;
     char buf[256];
-    std::snprintf(buf, sizeof(buf), "Setting %ld:", lobby_profile_);
+    std::snprintf(buf, sizeof(buf), "Setting %ld:%s", lobby_profile_,
+                  exists ? "" : " (default, not saved yet)");
     put_line(side_, y++, buf, 0);
     std::snprintf(buf, sizeof(buf),
                   " users=%u-%u rounds=%u bid_diff=%d money=%u private=%s",
@@ -850,9 +858,9 @@ void TuiApp::handle_key(int ch) {
 
 bool TuiApp::handle_lobby_key(int ch) {
   auto cycle_profile = [this](long delta) {
-    long count = static_cast<long>(config_.settings.size());
-    if (count < 1)
-      count = 1;
+    // Allow selecting settings that do not exist yet (at least up to
+    // 8); Room Settings creates them, Create Room uses defaults.
+    long count = std::max<long>(8, config_.settings.size());
     lobby_profile_ += delta;
     if (lobby_profile_ < 1)
       lobby_profile_ = count;
@@ -1188,14 +1196,14 @@ void TuiApp::cmd_create(const std::string &arg) {
   long profile_number =
       arg.empty() ? 1 : std::strtol(arg.c_str(), &end, 10);
   if ((!arg.empty() && (end == arg.c_str() || *end != '\0')) ||
-      profile_number < 1 ||
-      static_cast<std::size_t>(profile_number) > config_.settings.size()) {
-    char buf[128];
-    std::snprintf(buf, sizeof(buf),
-                  "Usage: create <setting-number> (1-%zu)",
-                  config_.settings.size());
-    log_error(buf);
+      profile_number < 1 || profile_number > 32) {
+    log_error("Usage: create <setting-number> (1-32)");
     return;
+  }
+  if (static_cast<std::size_t>(profile_number) > config_.settings.size()) {
+    // First use of this setting: create it with defaults and save.
+    config_.settings.resize(profile_number);
+    save_config(config_, config_file_);
   }
   RoomMsg packet{};
   packet.cmd = CmdType::CREATE_ROOM;
@@ -1315,9 +1323,10 @@ void TuiApp::print_help() {
 
 void TuiApp::start_config_wizard(long profile) {
   wizard_profile_ = profile;
-  if (static_cast<std::size_t>(profile) > config_.settings.size())
-    config_.settings.resize(profile);
-  wizard_setting_ = config_.settings[profile - 1];
+  wizard_setting_ =
+      static_cast<std::size_t>(profile) <= config_.settings.size()
+          ? config_.settings[profile - 1]
+          : RoomConfig{};
   wizard_step_ = WizardStep::MIN_USERS;
   wizard_active_ = true;
 }
@@ -1449,6 +1458,8 @@ void TuiApp::wizard_submit(const std::string &value) {
 
 void TuiApp::finish_wizard() {
   wizard_active_ = false;
+  if (static_cast<std::size_t>(wizard_profile_) > config_.settings.size())
+    config_.settings.resize(wizard_profile_);
   config_.settings[wizard_profile_ - 1] = wizard_setting_;
   if (save_config(config_, config_file_)) {
     char buf[512];
