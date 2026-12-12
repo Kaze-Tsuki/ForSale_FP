@@ -46,7 +46,7 @@ public:
 
 private:
   static constexpr std::size_t kMaxLogLines = 200;
-  static constexpr int kLobbyButtonCount = 7;
+  static constexpr int kLobbyButtonCount = 8;
 
   struct LogLine {
     std::string text;
@@ -65,7 +65,7 @@ private:
   };
 
   enum class LobbyPane { BUTTONS, ROOMS };
-  enum class TextEntry { NONE, NAME, PASSWORD, TOKEN };
+  enum class TextEntry { NONE, NAME, PASSWORD, TOKEN, ROOM_ID };
 
   // ncurses color pairs.
   enum Color : int {
@@ -106,6 +106,7 @@ private:
   int lobby_room_ = 0;
   long lobby_profile_ = 1;
   TextEntry text_entry_ = TextEntry::NONE;
+  int pending_join_id_ = -1; // room id typed for Join by Room ID
 
   // Ready count parsed from server messages while waiting in a room.
   int ready_count_ = -1;
@@ -156,6 +157,7 @@ private:
   bool handle_lobby_key(int ch); // true when consumed by button mode
   void activate_lobby_button();
   void join_selected_room(const std::string &password);
+  void join_room_by_id(uint16_t room_id, const std::string &password);
   void start_text_entry(TextEntry entry, const std::string &initial);
   std::vector<std::string> lobby_button_labels() const;
   void submit_input();

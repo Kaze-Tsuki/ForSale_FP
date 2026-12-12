@@ -372,6 +372,7 @@ std::vector<std::string> TuiApp::lobby_button_labels() const {
   std::snprintf(buf, sizeof(buf), "Create Room  (setting %ld)", lobby_profile_);
   labels.push_back(buf);
   labels.push_back("Join Selected Room");
+  labels.push_back("Join by Room ID (private)");
   labels.push_back(config_.rejoin_token.empty()
                        ? "Rejoin Game"
                        : "Rejoin Game  (token " + config_.rejoin_token + ")");
@@ -565,6 +566,15 @@ void TuiApp::draw_main_room() {
     put_line(main_, y++, " (waiting...)", 0);
   }
   ++y;
+  if (has_room_rule_ && room_rule_.is_private) {
+    char invite[128];
+    std::snprintf(invite, sizeof(invite),
+                  "Private room: share Room #%u + password to invite.",
+                  room_rule_id_);
+    put_line(main_, y++, invite, colors_ ? COLOR_TURN : 0);
+    put_line(main_, y++, "Others join via 'Join by Room ID'.", 0);
+    ++y;
+  }
   put_line(main_, y++, "Type 'ready' when everyone is here.", 0);
   put_line(main_, y++, "Chat with: chat <message>", 0);
   put_line(main_, y++, "Leave with: leave", 0);
@@ -900,7 +910,7 @@ bool TuiApp::handle_lobby_key(int ch) {
   case KEY_RIGHT:
   case 'l':
     if (lobby_pane_ == LobbyPane::BUTTONS &&
-        (lobby_button_ == 1 || lobby_button_ == 5))
+        (lobby_button_ == 1 || lobby_button_ == 6))
       cycle_profile(1);
     else
       lobby_pane_ = LobbyPane::ROOMS;
@@ -910,8 +920,10 @@ bool TuiApp::handle_lobby_key(int ch) {
   case KEY_ENTER:
   case ' ':
     if (lobby_pane_ == LobbyPane::ROOMS) {
-      if (!rooms_.empty())
+      if (!rooms_.empty()) {
+        pending_join_id_ = -1;
         start_text_entry(TextEntry::PASSWORD, "");
+      }
     } else {
       activate_lobby_button();
     }
@@ -943,8 +955,10 @@ bool TuiApp::handle_lobby_key(int ch) {
     } else {
       int room = body_y - 2; // title + column header above the rooms
       if (room >= 0 && room < static_cast<int>(rooms_.size())) {
-        if (lobby_pane_ == LobbyPane::ROOMS && lobby_room_ == room)
+        if (lobby_pane_ == LobbyPane::ROOMS && lobby_room_ == room) {
+          pending_join_id_ = -1;
           start_text_entry(TextEntry::PASSWORD, "");
+        }
         else {
           lobby_pane_ = LobbyPane::ROOMS;
           lobby_room_ = room;
@@ -971,10 +985,13 @@ void TuiApp::join_selected_room(const std::string &password) {
     log_error("No room selected. Refresh Rooms first.");
     return;
   }
-  const auto &room = rooms_[lobby_room_];
+  join_room_by_id(ntohs(rooms_[lobby_room_].room_id), password);
+}
+
+void TuiApp::join_room_by_id(uint16_t room_id, const std::string &password) {
   RoomMsg packet{};
   packet.cmd = CmdType::ENTER_ROOM;
-  packet.room_id = room.room_id; // already network byte order
+  packet.room_id = htons(room_id);
   std::string effective =
       password.empty() ? config_.settings.front().password : password;
   std::snprintf(packet.password, sizeof(packet.password), "%s",
@@ -997,10 +1014,15 @@ void TuiApp::activate_lobby_button() {
   case 2: // Join Selected Room
     if (rooms_.empty())
       log_error("No rooms. Refresh Rooms first.");
-    else
+    else {
+      pending_join_id_ = -1;
       start_text_entry(TextEntry::PASSWORD, "");
+    }
     break;
-  case 3: // Rejoin Game
+  case 3: // Join by Room ID (private rooms are not listed)
+    start_text_entry(TextEntry::ROOM_ID, "");
+    break;
+  case 4: // Rejoin Game
     if (config_.rejoin_token.empty()) {
       start_text_entry(TextEntry::TOKEN, "");
     } else {
@@ -1008,14 +1030,14 @@ void TuiApp::activate_lobby_button() {
       send_rejoin(fd_, config_, config_.rejoin_token);
     }
     break;
-  case 4: // Player Name (separate from room settings)
+  case 5: // Player Name (separate from room settings)
     start_text_entry(TextEntry::NAME, config_.name);
     break;
-  case 5: // Room Settings
+  case 6: // Room Settings
     start_config_wizard(lobby_profile_);
     setup_windows();
     break;
-  case 6: { // Quit
+  case 7: { // Quit
     RawPacket packet{};
     packet.cmd = CmdType::EXIT;
     send_packet(fd_, &packet);
@@ -1046,8 +1068,23 @@ void TuiApp::submit_input() {
         else
           log_error("Failed to save config.");
       }
+    } else if (entry == TextEntry::ROOM_ID) {
+      char *end = nullptr;
+      long id = std::strtol(line.c_str(), &end, 10);
+      if (end == line.c_str() || *end != '\0' || id < 0 || id > 65535) {
+        log_error("Enter a room id (0-65535).");
+      } else {
+        pending_join_id_ = static_cast<int>(id);
+        start_text_entry(TextEntry::PASSWORD, "");
+        return;
+      }
     } else if (entry == TextEntry::PASSWORD) {
-      join_selected_room(line);
+      if (pending_join_id_ >= 0) {
+        join_room_by_id(static_cast<uint16_t>(pending_join_id_), line);
+        pending_join_id_ = -1;
+      } else {
+        join_selected_room(line);
+      }
     } else if (entry == TextEntry::TOKEN) {
       if (line.empty()) {
         log_error("No token entered.");
@@ -1483,6 +1520,8 @@ std::string TuiApp::input_prompt() const {
     return "Room password (empty = saved/none): ";
   if (text_entry_ == TextEntry::TOKEN)
     return "Rejoin token: ";
+  if (text_entry_ == TextEntry::ROOM_ID)
+    return "Room ID: ";
   if (stage_ == ClientStage::LOBBY)
     return ""; // pure button mode: no command line in the lobby
   if (stage_ == ClientStage::ROOM)
