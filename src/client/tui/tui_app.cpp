@@ -1257,13 +1257,10 @@ void TuiApp::activate_lobby_button() {
   case 3: // Join by Room ID (private rooms are not listed)
     start_text_entry(TextEntry::ROOM_ID, "");
     break;
-  case 4: // Rejoin Game
-    if (config_.rejoin_token.empty()) {
-      start_text_entry(TextEntry::TOKEN, "");
-    } else {
-      log("Rejoining with token " + config_.rejoin_token + "...");
-      send_rejoin(fd_, config_, config_.rejoin_token);
-    }
+  case 4: // Rejoin Game: prefill the saved token, but let the user
+          // edit/replace it (e.g. a token from another client, or a
+          // stale one left over from a finished game).
+    start_text_entry(TextEntry::TOKEN, config_.rejoin_token);
     break;
   case 5: // Player Name (separate from room settings)
     start_text_entry(TextEntry::NAME, config_.name);
