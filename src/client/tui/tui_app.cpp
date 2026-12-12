@@ -66,7 +66,8 @@ int TuiApp::run() {
   cbreak();
   noecho();
   keypad(stdscr, TRUE);
-  curs_set(1);
+  mousemask(ALL_MOUSE_EVENTS, nullptr);
+  curs_set(0); // lobby starts in button mode
   colors_ = has_colors();
   if (colors_) {
     start_color();
@@ -84,15 +85,20 @@ int TuiApp::run() {
   std::snprintf(buffer, sizeof(buffer), "Connected to %s:%d as %s",
                 server_ip_.c_str(), server_port_, config_.name.c_str());
   log(buffer);
-  log("Type 'help' for commands.");
+  log("Use arrow keys and Enter in the lobby.");
+  {
+    RawPacket packet{};
+    packet.cmd = CmdType::LIST_ROOM;
+    send_packet(fd_, &packet);
+  }
   draw_all();
 
   while (running_) {
     pollfd pfd{fd_, POLLIN, 0};
     int ready = poll(&pfd, 1, 50);
     if (ready > 0 && (pfd.revents & (POLLIN | POLLHUP | POLLERR))) {
-      RawPacket packet{};
-      ssize_t received = recv(fd_, &packet, sizeof(packet), 0);
+      char chunk[4096];
+      ssize_t received = recv(fd_, chunk, sizeof(chunk), 0);
       if (received == 0) {
         log_error("Disconnected from server.");
         break;
@@ -103,13 +109,32 @@ int TuiApp::run() {
         log_error(std::string("recv failed: ") + std::strerror(errno));
         break;
       }
-      if (received == static_cast<ssize_t>(sizeof(packet))) {
+      // Accumulate and process complete 256-byte packets only; a
+      // burst (e.g. rejoin) must not desync on a partial read.
+      recv_buffer_.append(chunk, static_cast<size_t>(received));
+      bool stage_changed = false;
+      while (recv_buffer_.size() >= sizeof(RawPacket)) {
+        RawPacket packet{};
+        std::memcpy(&packet, recv_buffer_.data(), sizeof(packet));
+        recv_buffer_.erase(0, sizeof(packet));
+        ClientStage before = stage_;
         handle_packet(packet, stage_, room_id_, config_, config_file_,
                       game_state_, *this);
-        if (stage_ == ClientStage::LOBBY)
-          has_room_rule_ = false;
-        draw_all();
+        if (stage_ != before) {
+          stage_changed = true;
+          if (stage_ == ClientStage::LOBBY) {
+            has_room_rule_ = false;
+            RawPacket list{};
+            list.cmd = CmdType::LIST_ROOM;
+            send_packet(fd_, &list);
+          }
+          if (stage_ == ClientStage::GAME)
+            owned_properties_.clear();
+        }
       }
+      if (stage_changed)
+        setup_windows();
+      draw_all();
     } else if (ready < 0 && errno != EINTR) {
       log_error(std::string("poll failed: ") + std::strerror(errno));
       break;
@@ -134,18 +159,82 @@ int TuiApp::run() {
   return clean_quit_ ? 0 : 1;
 }
 
-void TuiApp::on_text(std::string line) { log(std::move(line)); }
+void TuiApp::on_text(std::string line) {
+  const std::string server_prefix = "[Server Message] ";
+  if (line.rfind(server_prefix, 0) == 0) {
+    std::string message = line.substr(server_prefix.size());
+    track_server_message(message);
+    log_chat("Server: " + message);
+    return;
+  }
+  // Chat lines arrive as "[name] content".
+  if (!line.empty() && line[0] == '[' &&
+      line.find("] ") != std::string::npos) {
+    log_chat(line);
+    return;
+  }
+  // System lines (transfer notifications, login, returned to lobby)
+  // stay in the lobby log instead of the chat window.
+  log_.push_back(LogLine{line, 0});
+  while (log_.size() > kMaxLogLines)
+    log_.pop_front();
+}
 
 void TuiApp::on_error(std::string line) { log_error(std::move(line)); }
 
 void TuiApp::on_rooms(std::vector<RoomInfoBrief> rooms) {
   rooms_ = std::move(rooms);
+  if (lobby_room_ >= static_cast<int>(rooms_.size()))
+    lobby_room_ = rooms_.empty() ? 0 : static_cast<int>(rooms_.size()) - 1;
 }
 
 void TuiApp::on_room_entered(uint16_t room_id, RoomSetting rule) {
   room_rule_id_ = room_id;
   room_rule_ = rule;
   has_room_rule_ = true;
+  ready_count_ = -1;
+  ready_total_ = 0;
+}
+
+void TuiApp::track_server_message(const std::string &line) {
+  // Ready count while waiting: "User prepared: X/Y".
+  int ready = 0, total = 0;
+  if (std::sscanf(line.c_str(), "User prepared: %d/%d", &ready, &total) ==
+      2) {
+    ready_count_ = ready;
+    ready_total_ = total;
+    return;
+  }
+  // Property ownership of other players, from result broadcasts.
+  struct Pattern {
+    const char *text;
+    bool gain;
+  };
+  static const Pattern patterns[] = {
+      {" passed and took property ", true},
+      {" timed out (auto-pass) and took property ", true},
+      {" won the round and took property ", true},
+      {" played property ", false},
+      {" timed out and auto-played property ", false},
+  };
+  for (const auto &pattern : patterns) {
+    std::size_t pos = line.find(pattern.text);
+    if (pos == std::string::npos || pos == 0)
+      continue;
+    std::string name = line.substr(0, pos);
+    int card = std::atoi(line.c_str() + pos + std::strlen(pattern.text));
+    auto &owned = owned_properties_[name];
+    if (pattern.gain) {
+      if (std::find(owned.begin(), owned.end(), card) == owned.end()) {
+        owned.push_back(card);
+        std::sort(owned.begin(), owned.end());
+      }
+    } else {
+      owned.erase(std::remove(owned.begin(), owned.end(), card),
+                  owned.end());
+    }
+    return;
+  }
 }
 
 void TuiApp::on_game_state(const GameStateMsg &) {
@@ -159,22 +248,34 @@ void TuiApp::on_server_closed() {
 void TuiApp::setup_windows() {
   destroy_windows();
   clear();
-  int log_h = kLogHeight;
-  if (LINES < 18)
-    log_h = 4;
-  if (LINES < 12)
-    log_h = 2;
-  int main_h = LINES - 5 - log_h;
-  if (main_h < 1)
-    main_h = 1;
+  // header / body / input / hint. The body is split into a left pane
+  // (lobby buttons, or room/game status) and a right pane (lobby room
+  // list, or the fixed chat window in a room/game).
+  int body_h = LINES - 3;
+  if (body_h < 1)
+    body_h = 1;
+  int left_w;
+  if (stage_ == ClientStage::LOBBY)
+    left_w = std::min(38, std::max(24, COLS / 2));
+  else
+    left_w = std::max(36, COLS * 3 / 5);
+  if (left_w > COLS - 24)
+    left_w = std::max(10, COLS - 24);
+  int right_w = COLS - left_w - 1; // 1 column separator
+  if (right_w < 1)
+    right_w = 1;
 
   header_ = newwin(1, COLS, 0, 0);
-  main_ = newwin(main_h, COLS, 1, 0);
-  log_win_ = newwin(log_h, COLS, 2 + main_h, 0);
-  input_win_ = newwin(1, COLS, 3 + main_h + log_h, 0);
-  hint_ = newwin(1, COLS, 4 + main_h + log_h, 0);
+  main_ = newwin(body_h, left_w, 1, 0);
+  side_ = newwin(body_h, right_w, 1, left_w + 1);
+  input_win_ = newwin(1, COLS, 1 + body_h, 0);
+  hint_ = newwin(1, COLS, 2 + body_h, 0);
   keypad(input_win_, TRUE);
   nodelay(input_win_, TRUE);
+  curs_set(stage_ == ClientStage::LOBBY && !wizard_active_ &&
+                   text_entry_ == TextEntry::NONE
+               ? 0
+               : 1);
 }
 
 void TuiApp::destroy_windows() {
@@ -186,9 +287,9 @@ void TuiApp::destroy_windows() {
     delwin(main_);
     main_ = nullptr;
   }
-  if (log_win_) {
-    delwin(log_win_);
-    log_win_ = nullptr;
+  if (side_) {
+    delwin(side_);
+    side_ = nullptr;
   }
   if (input_win_) {
     delwin(input_win_);
@@ -205,20 +306,20 @@ void TuiApp::draw_all() {
     return;
   draw_header();
   draw_main();
-  draw_log();
+  if (stage_ == ClientStage::LOBBY)
+    draw_side_lobby();
+  else
+    draw_chat();
   draw_input();
   draw_hint();
-  // Separator lines between the main view / log / input sections.
-  int sep1 = getbegy(main_) + getmaxy(main_);
-  int sep2 = getbegy(log_win_) - 1;
-  if (sep1 >= 0 && sep1 < LINES)
-    mvwhline(stdscr, sep1, 0, ACS_HLINE, COLS);
-  if (sep2 >= 0 && sep2 < LINES)
-    mvwhline(stdscr, sep2, 0, ACS_HLINE, COLS);
+  // Vertical separator between the left and right panes.
+  int sep_x = getbegx(side_) - 1;
+  if (sep_x >= 0 && sep_x < COLS)
+    mvwvline(stdscr, 1, sep_x, '|', getmaxy(main_));
   refresh();
   wrefresh(header_);
   wrefresh(main_);
-  wrefresh(log_win_);
+  wrefresh(side_);
   wrefresh(hint_);
   wrefresh(input_win_); // last: leaves the cursor in the input line
 }
@@ -260,14 +361,61 @@ void TuiApp::draw_main() {
     draw_main_game();
 }
 
+std::vector<std::string> TuiApp::lobby_button_labels() const {
+  char buf[128];
+  std::vector<std::string> labels;
+  labels.push_back("Refresh Rooms");
+  std::snprintf(buf, sizeof(buf), "Create Room  (setting %ld)", lobby_profile_);
+  labels.push_back(buf);
+  labels.push_back("Join Selected Room");
+  labels.push_back(config_.rejoin_token.empty()
+                       ? "Rejoin Game"
+                       : "Rejoin Game  (token " + config_.rejoin_token + ")");
+  labels.push_back("Player Name: " + config_.name);
+  std::snprintf(buf, sizeof(buf), "Room Settings  (setting %ld)",
+                lobby_profile_);
+  labels.push_back(buf);
+  labels.push_back("Quit");
+  return labels;
+}
+
 void TuiApp::draw_main_lobby() {
   int y = 0;
-  put_line(main_, y++, "Rooms (type 'list' to refresh)", 0);
-  put_line(main_, y++, " ID   Players  Capacity  Rounds", 0);
+  put_line(main_, y++, "Lobby", colors_ ? COLOR_TURN : 0);
+  ++y;
+  auto labels = lobby_button_labels();
+  for (int i = 0; i < static_cast<int>(labels.size()); ++i) {
+    bool selected =
+        lobby_pane_ == LobbyPane::BUTTONS && i == lobby_button_;
+    std::string line = selected ? " > [ " : "   [ ";
+    line += labels[i];
+    line += " ]";
+    if (selected)
+      wattron(main_, A_REVERSE | A_BOLD);
+    put_line(main_, y, line, 0);
+    if (selected)
+      wattroff(main_, A_REVERSE | A_BOLD);
+    ++y;
+  }
+  ++y;
+  put_line(main_, y++, "Up/Down: select", colors_ ? COLOR_HINT : 0);
+  put_line(main_, y++, "Tab: buttons / rooms", colors_ ? COLOR_HINT : 0);
+  put_line(main_, y++, "Left/Right: setting no.", colors_ ? COLOR_HINT : 0);
+  put_line(main_, y++, "Enter: activate", colors_ ? COLOR_HINT : 0);
+}
+
+void TuiApp::draw_side_lobby() {
+  werase(side_);
+  int height = getmaxy(side_);
+  int y = 0;
+  put_line(side_, y++, "Rooms", colors_ ? COLOR_TURN : 0);
+  put_line(side_, y++, " ID   Players  Capacity  Rounds", 0);
   if (rooms_.empty()) {
-    put_line(main_, y++, " (none)", 0);
+    put_line(side_, y++, " (none - Refresh Rooms)", 0);
   } else {
-    for (const auto &room : rooms_) {
+    for (int i = 0; i < static_cast<int>(rooms_.size()) && y < height - 8;
+         ++i) {
+      const auto &room = rooms_[i];
       char buf[128];
       std::snprintf(buf, sizeof(buf), " %-4u %-8u %u-%u       %u",
                     ntohs(room.room_id),
@@ -275,24 +423,98 @@ void TuiApp::draw_main_lobby() {
                     static_cast<unsigned>(room.min_users),
                     static_cast<unsigned>(room.max_users),
                     static_cast<unsigned>(room.rounds));
-      put_line(main_, y++, buf, 0);
+      bool selected = lobby_pane_ == LobbyPane::ROOMS && i == lobby_room_;
+      if (selected)
+        wattron(side_, A_REVERSE | A_BOLD);
+      put_line(side_, y, std::string(selected ? ">" : " ") + buf, 0);
+      if (selected)
+        wattroff(side_, A_REVERSE | A_BOLD);
+      ++y;
     }
   }
   ++y;
-  put_line(main_, y++, "Saved settings:", 0);
-  for (std::size_t i = 0; i < config_.settings.size(); ++i) {
-    const auto &setting = config_.settings[i];
+  if (lobby_profile_ >= 1 &&
+      lobby_profile_ <= static_cast<long>(config_.settings.size())) {
+    const auto &setting = config_.settings[lobby_profile_ - 1];
     char buf[256];
+    std::snprintf(buf, sizeof(buf), "Setting %ld:", lobby_profile_);
+    put_line(side_, y++, buf, 0);
     std::snprintf(buf, sizeof(buf),
-                  " %zu: users=%u-%u rounds=%u bid_diff=%d money=%u "
-                  "private=%s",
-                  i + 1, static_cast<unsigned>(setting.min_users),
+                  " users=%u-%u rounds=%u bid_diff=%d money=%u private=%s",
+                  static_cast<unsigned>(setting.min_users),
                   static_cast<unsigned>(setting.max_users),
                   static_cast<unsigned>(setting.rounds),
                   static_cast<int>(setting.bid_diff),
                   static_cast<unsigned>(setting.money),
                   setting.is_private ? "yes" : "no");
-    put_line(main_, y++, buf, 0);
+    put_line(side_, y++, buf, 0);
+  }
+  ++y;
+  put_line(side_, y++, "Messages", colors_ ? COLOR_TURN : 0);
+  draw_log_into(side_, y, height - y);
+}
+
+void TuiApp::draw_log_into(WINDOW *win, int top, int height) {
+  if (height <= 0)
+    return;
+  int width = getmaxx(win);
+  std::size_t total = log_.size();
+  std::size_t start =
+      total > static_cast<std::size_t>(height) ? total - height : 0;
+  int y = top;
+  for (std::size_t i = start; i < total && y < top + height; ++i, ++y) {
+    int pair = colors_ ? log_[i].color_pair : 0;
+    if (pair != 0)
+      wattron(win, COLOR_PAIR(pair));
+    mvwaddnstr(win, y, 0, log_[i].text.c_str(), width);
+    if (pair != 0)
+      wattroff(win, COLOR_PAIR(pair));
+  }
+}
+
+void TuiApp::draw_chat() {
+  werase(side_);
+  int height = getmaxy(side_);
+  int width = getmaxx(side_);
+  put_line(side_, 0, "Chat", colors_ ? COLOR_TURN : 0);
+  if (height <= 1 || width <= 2)
+    return;
+  // Wrap chat lines to the pane width and show the tail.
+  struct Wrapped {
+    std::string text;
+    int color_pair;
+  };
+  std::vector<Wrapped> wrapped;
+  const std::size_t wrap_w = static_cast<std::size_t>(width - 1);
+  for (const auto &line : chat_log_) {
+    std::string rest = line.text;
+    if (rest.empty()) {
+      wrapped.push_back({"", line.color_pair});
+      continue;
+    }
+    while (rest.size() > wrap_w) {
+      std::size_t cut = rest.rfind(' ', wrap_w);
+      if (cut == std::string::npos || cut == 0)
+        cut = wrap_w;
+      wrapped.push_back({rest.substr(0, cut), line.color_pair});
+      rest.erase(0, cut);
+      while (!rest.empty() && rest[0] == ' ')
+        rest.erase(0, 1);
+    }
+    wrapped.push_back({rest, line.color_pair});
+  }
+  int avail = height - 1;
+  std::size_t start = wrapped.size() > static_cast<std::size_t>(avail)
+                          ? wrapped.size() - avail
+                          : 0;
+  int y = 1;
+  for (std::size_t i = start; i < wrapped.size() && y < height; ++i, ++y) {
+    int pair = colors_ ? wrapped[i].color_pair : 0;
+    if (pair != 0)
+      wattron(side_, COLOR_PAIR(pair));
+    mvwaddnstr(side_, y, 0, wrapped[i].text.c_str(), width);
+    if (pair != 0)
+      wattroff(side_, COLOR_PAIR(pair));
   }
 }
 
@@ -300,26 +522,44 @@ void TuiApp::draw_main_room() {
   int y = 0;
   char buf[256];
   std::snprintf(buf, sizeof(buf), "Room #%u", room_rule_id_);
-  put_line(main_, y++, buf, 0);
+  put_line(main_, y++, buf, colors_ ? COLOR_TURN : 0);
   if (has_room_rule_) {
     const auto &rule = room_rule_;
-    std::snprintf(buf, sizeof(buf), "Users: %u/%u",
+    std::snprintf(buf, sizeof(buf), "Users: %u-%u",
                   static_cast<unsigned>(rule.min_users),
                   static_cast<unsigned>(rule.max_users));
     put_line(main_, y++, buf, 0);
-    std::snprintf(buf, sizeof(buf),
-                  "Private: %s  Rounds: %u  Money: %u  Bid target diff: %d",
-                  rule.is_private ? "yes" : "no",
-                  static_cast<unsigned>(rule.rounds),
-                  static_cast<unsigned>(rule.money),
+    std::snprintf(buf, sizeof(buf), "Private: %s",
+                  rule.is_private ? "yes" : "no");
+    put_line(main_, y++, buf, 0);
+    std::snprintf(buf, sizeof(buf), "Rounds: %u",
+                  static_cast<unsigned>(rule.rounds));
+    put_line(main_, y++, buf, 0);
+    std::snprintf(buf, sizeof(buf), "Starting money: %u",
+                  static_cast<unsigned>(rule.money));
+    put_line(main_, y++, buf, 0);
+    std::snprintf(buf, sizeof(buf), "Bid target diff: %d",
                   static_cast<int>(rule.bid_target_amount_diff));
     put_line(main_, y++, buf, 0);
   } else {
     put_line(main_, y++, "(waiting for room info...)", 0);
   }
   ++y;
+  put_line(main_, y++, "Ready status:", colors_ ? COLOR_TURN : 0);
+  if (ready_count_ >= 0) {
+    std::snprintf(buf, sizeof(buf), " %d/%d players ready", ready_count_,
+                  ready_total_);
+    put_line(main_, y++, buf,
+             (ready_count_ == ready_total_ && ready_total_ > 0)
+                 ? (colors_ ? COLOR_YOU : 0)
+                 : 0);
+  } else {
+    put_line(main_, y++, " (waiting...)", 0);
+  }
+  ++y;
   put_line(main_, y++, "Type 'ready' when everyone is here.", 0);
   put_line(main_, y++, "Chat with: chat <message>", 0);
+  put_line(main_, y++, "Leave with: leave", 0);
 }
 
 void TuiApp::draw_main_game() {
@@ -334,9 +574,9 @@ void TuiApp::draw_main_game() {
                 game_stage_name(st.stage),
                 static_cast<unsigned>(st.cur_round),
                 static_cast<unsigned>(st.total_rounds));
-  put_line(main_, y++, buf, 0);
+  put_line(main_, y++, buf, colors_ ? COLOR_TURN : 0);
 
-  std::string cards = "Table:";
+  std::string cards = st.stage == GameStage::BID_CHECK ? "Checks:" : "Table:";
   const uint8_t card_limit =
       std::min<uint8_t>(st.table_count, MAX_TABLE_CARDS);
   if (card_limit == 0) {
@@ -362,65 +602,63 @@ void TuiApp::draw_main_game() {
     }
     put_line(main_, y++, line, colors_ ? COLOR_TURN : 0);
   } else if (st.stage == GameStage::BID_CHECK) {
-    put_line(main_, y++, "Sell a property: sell <property> (or pass to keep it)", 0);
+    put_line(main_, y++, "Sell: sell <property> (or pass)", 0);
   }
+  ++y;
 
-  put_line(main_, y++, "Players:", 0);
+  put_line(main_, y++, "Players (money / bid / status / properties):",
+           colors_ ? COLOR_TURN : 0);
   const uint8_t player_limit =
       std::min<uint8_t>(st.cur_users, MAX_GAME_PLAYERS);
   for (uint8_t i = 0; i < player_limit; ++i) {
     const auto &p = st.players[i];
+    std::string name = player_name(p);
     const char *turn_tag =
         (st.stage == GameStage::BID_PROPERTY && i == st.waiting_user) ? "*"
                                                                       : " ";
-    std::snprintf(buf, sizeof(buf), " %s[%u] %s%s: money=%u bid=%u%s%s",
-                  turn_tag, static_cast<unsigned>(i),
-                  player_name(p).c_str(),
+    std::string status;
+    if (p.state_flags & PLAYER_FLAG_DISCONNECTED)
+      status += " [dc]";
+    if (p.state_flags & PLAYER_FLAG_DONE)
+      status += st.stage == GameStage::BID_CHECK ? " [submitted]"
+                                                 : " [passed]";
+    std::snprintf(buf, sizeof(buf), " %s[%u] %s%s: money=%u bid=%u%s",
+                  turn_tag, static_cast<unsigned>(i), name.c_str(),
                   (i == st.your_index) ? " (you)" : "",
                   static_cast<unsigned>(p.money),
-                  static_cast<unsigned>(p.current_bid),
-                  (p.state_flags & PLAYER_FLAG_DONE) ? " [done]" : "",
-                  (p.state_flags & PLAYER_FLAG_DISCONNECTED) ? " [dc]" : "");
+                  static_cast<unsigned>(p.current_bid), status.c_str());
     int color = 0;
     if (i == st.your_index)
       color = colors_ ? COLOR_YOU : 0;
     else if (i == st.waiting_user && st.stage == GameStage::BID_PROPERTY)
       color = colors_ ? COLOR_TURN : 0;
     put_line(main_, y++, buf, color);
-  }
 
-  if (st.your_index != 0xFF) {
-    std::string props = "Your properties:";
+    // Property ownership: yours from the game state, other players'
+    // tracked from server result messages.
+    std::string props = "     properties:";
     bool any_prop = false;
-    for (int card = 0; card < 256; ++card) {
-      if (has_property(st.your_properties, static_cast<uint8_t>(card))) {
-        props += " ";
-        props += std::to_string(card);
-        any_prop = true;
+    if (i == st.your_index) {
+      for (int card = 0; card < 256; ++card) {
+        if (has_property(st.your_properties, static_cast<uint8_t>(card))) {
+          props += " ";
+          props += std::to_string(card);
+          any_prop = true;
+        }
+      }
+    } else {
+      auto it = owned_properties_.find(name);
+      if (it != owned_properties_.end()) {
+        for (int card : it->second) {
+          props += " ";
+          props += std::to_string(card);
+          any_prop = true;
+        }
       }
     }
     if (!any_prop)
       props += " (none)";
     put_line(main_, y++, props, colors_ ? COLOR_CARDS : 0);
-  }
-}
-
-void TuiApp::draw_log() {
-  werase(log_win_);
-  int height = getmaxy(log_win_);
-  int width = getmaxx(log_win_);
-  std::size_t total = log_.size();
-  std::size_t start = total > static_cast<std::size_t>(height)
-                          ? total - height
-                          : 0;
-  int y = 0;
-  for (std::size_t i = start; i < total; ++i, ++y) {
-    int pair = colors_ ? log_[i].color_pair : 0;
-    if (pair != 0)
-      wattron(log_win_, COLOR_PAIR(pair));
-    mvwaddnstr(log_win_, y, 0, log_[i].text.c_str(), width);
-    if (pair != 0)
-      wattroff(log_win_, COLOR_PAIR(pair));
   }
 }
 
@@ -449,34 +687,57 @@ void TuiApp::draw_hint() {
   std::string hint;
   if (wizard_active_) {
     hint = "Enter: confirm (empty keeps current)   Esc: cancel";
+  } else if (text_entry_ != TextEntry::NONE) {
+    hint = "Enter: confirm   Esc: cancel";
   } else if (stage_ == ClientStage::LOBBY) {
-    hint = "list | create [n] | join <id> [password] | rejoin | settings | "
-           "[n] | help | "
-           "quit";
+    hint = "Up/Down: select   Tab: buttons/rooms   Left/Right: setting   "
+           "Enter: activate";
   } else if (stage_ == ClientStage::ROOM) {
     hint = "ready | chat <msg> | leave | help | quit";
   } else {
     hint = "bid <price> | pass | sell <property> | chat <msg> | leave | help "
            "| quit";
   }
-  hint += "   (Up/Down: history, Ctrl-C: quit)";
-  if (colors_)
-    wattron(hint_, COLOR_PAIR(COLOR_HINT));
+  if (stage_ != ClientStage::LOBBY || wizard_active_ ||
+      text_entry_ != TextEntry::NONE)
+    hint += "   (Up/Down: history, Ctrl-C: quit)";
   int width = getmaxx(hint_);
   if (static_cast<int>(hint.size()) > width - 1)
     hint.resize(width - 1);
+  if (colors_)
+    wattron(hint_, COLOR_PAIR(COLOR_HINT));
   waddstr(hint_, hint.c_str());
   if (colors_)
     wattroff(hint_, COLOR_PAIR(COLOR_HINT));
 }
 
 void TuiApp::log(std::string text, int color_pair) {
+  // Local feedback goes to the lobby message area, or to the chat
+  // window once in a room/game so it stays visible there.
+  if (stage_ == ClientStage::LOBBY) {
+    log_.push_back(LogLine{std::move(text), color_pair});
+    while (log_.size() > kMaxLogLines)
+      log_.pop_front();
+  } else {
+    log_chat(std::move(text), color_pair);
+  }
+}
+
+void TuiApp::log_chat(std::string text, int color_pair) {
+  chat_log_.push_back(LogLine{text, color_pair});
+  while (chat_log_.size() > kMaxLogLines)
+    chat_log_.pop_front();
+  // Also keep it in the lobby message history, so final results are
+  // still visible after the game returns to the lobby.
   log_.push_back(LogLine{std::move(text), color_pair});
   while (log_.size() > kMaxLogLines)
     log_.pop_front();
 }
 
 void TuiApp::handle_key(int ch) {
+  if (stage_ == ClientStage::LOBBY && !wizard_active_ &&
+      text_entry_ == TextEntry::NONE && handle_lobby_key(ch))
+    return;
   switch (ch) {
   case KEY_RESIZE:
     setup_windows();
@@ -553,12 +814,23 @@ void TuiApp::handle_key(int ch) {
     }
     break;
   case 27: // Esc
-    if (wizard_active_)
+    if (wizard_active_) {
       cancel_wizard();
+    } else if (text_entry_ != TextEntry::NONE) {
+      text_entry_ = TextEntry::NONE;
+      input_.clear();
+      cursor_ = 0;
+      setup_windows();
+    }
     break;
   case 3: // Ctrl-C
     if (wizard_active_) {
       cancel_wizard();
+    } else if (text_entry_ != TextEntry::NONE) {
+      text_entry_ = TextEntry::NONE;
+      input_.clear();
+      cursor_ = 0;
+      setup_windows();
     } else {
       RawPacket packet{};
       packet.cmd = CmdType::EXIT;
@@ -576,6 +848,176 @@ void TuiApp::handle_key(int ch) {
   }
 }
 
+bool TuiApp::handle_lobby_key(int ch) {
+  auto cycle_profile = [this](long delta) {
+    long count = static_cast<long>(config_.settings.size());
+    if (count < 1)
+      count = 1;
+    lobby_profile_ += delta;
+    if (lobby_profile_ < 1)
+      lobby_profile_ = count;
+    if (lobby_profile_ > count)
+      lobby_profile_ = 1;
+  };
+  switch (ch) {
+  case KEY_UP:
+  case 'k':
+    if (lobby_pane_ == LobbyPane::BUTTONS) {
+      lobby_button_ =
+          (lobby_button_ + kLobbyButtonCount - 1) % kLobbyButtonCount;
+    } else if (lobby_room_ > 0) {
+      --lobby_room_;
+    }
+    return true;
+  case KEY_DOWN:
+  case 'j':
+    if (lobby_pane_ == LobbyPane::BUTTONS) {
+      lobby_button_ = (lobby_button_ + 1) % kLobbyButtonCount;
+    } else if (lobby_room_ + 1 < static_cast<int>(rooms_.size())) {
+      ++lobby_room_;
+    }
+    return true;
+  case '\t':
+  case KEY_BTAB:
+    lobby_pane_ = lobby_pane_ == LobbyPane::BUTTONS ? LobbyPane::ROOMS
+                                                    : LobbyPane::BUTTONS;
+    return true;
+  case KEY_LEFT:
+  case 'h':
+    if (lobby_pane_ == LobbyPane::ROOMS)
+      lobby_pane_ = LobbyPane::BUTTONS;
+    else
+      cycle_profile(-1);
+    return true;
+  case KEY_RIGHT:
+  case 'l':
+    if (lobby_pane_ == LobbyPane::BUTTONS &&
+        (lobby_button_ == 1 || lobby_button_ == 5))
+      cycle_profile(1);
+    else
+      lobby_pane_ = LobbyPane::ROOMS;
+    return true;
+  case '\n':
+  case '\r':
+  case KEY_ENTER:
+  case ' ':
+    if (lobby_pane_ == LobbyPane::ROOMS) {
+      if (!rooms_.empty())
+        start_text_entry(TextEntry::PASSWORD, "");
+    } else {
+      activate_lobby_button();
+    }
+    return true;
+  case 'q':
+  case 3: { // Ctrl-C
+    RawPacket packet{};
+    packet.cmd = CmdType::EXIT;
+    send_packet(fd_, &packet);
+    clean_quit_ = true;
+    running_ = false;
+    return true;
+  }
+  case KEY_MOUSE: {
+    MEVENT event;
+    if (getmouse(&event) != OK || !(event.bstate & BUTTON1_CLICKED))
+      return true;
+    int body_y = event.y - 1; // header is row 0
+    int left_w = getmaxx(main_);
+    if (event.x < left_w) {
+      int button = body_y - 2; // title + blank line above the buttons
+      if (button >= 0 && button < kLobbyButtonCount) {
+        lobby_pane_ = LobbyPane::BUTTONS;
+        if (lobby_button_ == button)
+          activate_lobby_button();
+        else
+          lobby_button_ = button;
+      }
+    } else {
+      int room = body_y - 2; // title + column header above the rooms
+      if (room >= 0 && room < static_cast<int>(rooms_.size())) {
+        if (lobby_pane_ == LobbyPane::ROOMS && lobby_room_ == room)
+          start_text_entry(TextEntry::PASSWORD, "");
+        else {
+          lobby_pane_ = LobbyPane::ROOMS;
+          lobby_room_ = room;
+        }
+      }
+    }
+    return true;
+  }
+  default:
+    // Pure button mode: typed characters do nothing in the lobby.
+    return true;
+  }
+}
+
+void TuiApp::start_text_entry(TextEntry entry, const std::string &initial) {
+  text_entry_ = entry;
+  input_ = initial;
+  cursor_ = input_.size();
+  setup_windows(); // shows the cursor for typing
+}
+
+void TuiApp::join_selected_room(const std::string &password) {
+  if (rooms_.empty() || lobby_room_ >= static_cast<int>(rooms_.size())) {
+    log_error("No room selected. Refresh Rooms first.");
+    return;
+  }
+  const auto &room = rooms_[lobby_room_];
+  RoomMsg packet{};
+  packet.cmd = CmdType::ENTER_ROOM;
+  packet.room_id = room.room_id; // already network byte order
+  std::string effective =
+      password.empty() ? config_.settings.front().password : password;
+  std::snprintf(packet.password, sizeof(packet.password), "%s",
+                effective.c_str());
+  send_packet(fd_, &packet);
+  send_login(fd_, config_);
+}
+
+void TuiApp::activate_lobby_button() {
+  switch (lobby_button_) {
+  case 0: { // Refresh Rooms
+    RawPacket packet{};
+    packet.cmd = CmdType::LIST_ROOM;
+    send_packet(fd_, &packet);
+    break;
+  }
+  case 1: // Create Room
+    cmd_create(std::to_string(lobby_profile_));
+    break;
+  case 2: // Join Selected Room
+    if (rooms_.empty())
+      log_error("No rooms. Refresh Rooms first.");
+    else
+      start_text_entry(TextEntry::PASSWORD, "");
+    break;
+  case 3: // Rejoin Game
+    if (config_.rejoin_token.empty()) {
+      start_text_entry(TextEntry::TOKEN, "");
+    } else {
+      log("Rejoining with token " + config_.rejoin_token + "...");
+      send_rejoin(fd_, config_, config_.rejoin_token);
+    }
+    break;
+  case 4: // Player Name (separate from room settings)
+    start_text_entry(TextEntry::NAME, config_.name);
+    break;
+  case 5: // Room Settings
+    start_config_wizard(lobby_profile_);
+    setup_windows();
+    break;
+  case 6: { // Quit
+    RawPacket packet{};
+    packet.cmd = CmdType::EXIT;
+    send_packet(fd_, &packet);
+    clean_quit_ = true;
+    running_ = false;
+    break;
+  }
+  }
+}
+
 void TuiApp::submit_input() {
   std::string line = input_;
   input_.clear();
@@ -583,6 +1025,30 @@ void TuiApp::submit_input() {
   history_pos_ = -1;
   if (wizard_active_) {
     wizard_submit(line);
+    return;
+  }
+  if (text_entry_ != TextEntry::NONE) {
+    TextEntry entry = text_entry_;
+    text_entry_ = TextEntry::NONE;
+    if (entry == TextEntry::NAME) {
+      if (!line.empty()) {
+        config_.name = line;
+        if (save_config(config_, config_file_))
+          log("Player name set to " + config_.name + ".");
+        else
+          log_error("Failed to save config.");
+      }
+    } else if (entry == TextEntry::PASSWORD) {
+      join_selected_room(line);
+    } else if (entry == TextEntry::TOKEN) {
+      if (line.empty()) {
+        log_error("No token entered.");
+      } else {
+        log("Rejoining with token " + line + "...");
+        send_rejoin(fd_, config_, line);
+      }
+    }
+    setup_windows();
     return;
   }
   if (line.empty())
@@ -826,14 +1292,8 @@ void TuiApp::print_settings() {
 
 void TuiApp::print_help() {
   if (stage_ == ClientStage::LOBBY) {
-    log("Lobby commands:");
-    log("  list            - list visible rooms");
-    log("  settings        - list saved room settings");
-    log("  config [number] - edit player name and that room setting");
-    log("  create [number] - create using a saved setting (default: 1)");
-    log("  join <id> [password] - enter a room (password for private)");
-    log("  rejoin [token] - rejoin your game (default: saved token)");
-    log("  quit");
+    log("Lobby: Up/Down select, Tab switches buttons/rooms,");
+    log("Left/Right changes the setting number, Enter activates.");
   } else if (stage_ == ClientStage::ROOM) {
     log("Room commands:");
     log("  ready           - send room-ready");
@@ -857,24 +1317,20 @@ void TuiApp::start_config_wizard(long profile) {
   wizard_profile_ = profile;
   if (static_cast<std::size_t>(profile) > config_.settings.size())
     config_.settings.resize(profile);
-  wizard_name_ = config_.name;
   wizard_setting_ = config_.settings[profile - 1];
-  wizard_step_ = WizardStep::NAME;
+  wizard_step_ = WizardStep::MIN_USERS;
   wizard_active_ = true;
 }
 
 void TuiApp::cancel_wizard() {
   wizard_active_ = false;
   log("Config cancelled.");
+  setup_windows();
 }
 
 std::string TuiApp::wizard_prompt() const {
   char buf[256];
   switch (wizard_step_) {
-  case WizardStep::NAME:
-    std::snprintf(buf, sizeof(buf), "Player name [%s]: ",
-                  wizard_name_.c_str());
-    return buf;
   case WizardStep::MIN_USERS:
     std::snprintf(buf, sizeof(buf), "Setting %ld minimum users [%u]: ",
                   wizard_profile_,
@@ -941,11 +1397,6 @@ void TuiApp::wizard_submit(const std::string &value) {
   };
 
   switch (wizard_step_) {
-  case WizardStep::NAME:
-    if (!value.empty())
-      wizard_name_ = value;
-    wizard_step_ = WizardStep::MIN_USERS;
-    break;
   case WizardStep::MIN_USERS:
     if (!parse_byte("minimum users", wizard_setting_.min_users))
       return;
@@ -998,7 +1449,6 @@ void TuiApp::wizard_submit(const std::string &value) {
 
 void TuiApp::finish_wizard() {
   wizard_active_ = false;
-  config_.name = wizard_name_;
   config_.settings[wizard_profile_ - 1] = wizard_setting_;
   if (save_config(config_, config_file_)) {
     char buf[512];
@@ -1010,13 +1460,20 @@ void TuiApp::finish_wizard() {
   } else {
     log_error("Failed to save config.");
   }
+  setup_windows();
 }
 
 std::string TuiApp::input_prompt() const {
   if (wizard_active_)
     return wizard_prompt();
+  if (text_entry_ == TextEntry::NAME)
+    return "Player name: ";
+  if (text_entry_ == TextEntry::PASSWORD)
+    return "Room password (empty = saved/none): ";
+  if (text_entry_ == TextEntry::TOKEN)
+    return "Rejoin token: ";
   if (stage_ == ClientStage::LOBBY)
-    return "lobby> ";
+    return ""; // pure button mode: no command line in the lobby
   if (stage_ == ClientStage::ROOM)
     return "room> ";
   return "game> ";

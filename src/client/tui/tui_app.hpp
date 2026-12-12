@@ -9,16 +9,20 @@
 #include <cstdint>
 #include <deque>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <vector>
 
 // ncurses TUI for the For Sale client.
 //
-// Layout (top to bottom): header bar, stage view, message log, input line,
-// hint line. The user types the same text commands as the CLI client
-// (list/create/join/ready/bid/pass/sell/chat/leave/config/help/quit);
-// the game board, room list and messages are rendered in windows instead
-// of being printed as plain text.
+// Layout: header bar, split body, input line, hint line.
+// Lobby is a pure button mode: arrow keys / Tab move between the button
+// column and the room list, Enter activates, and text is only typed for
+// prompts (player name, room password, rejoin token, room settings).
+// In a room / game the left pane shows ready status, table cards, each
+// player's money, bid and properties; the right pane is a fixed chat
+// window with chat and server messages. Room/game actions still use the
+// text commands (ready/bid/pass/sell/chat/leave).
 class TuiApp : public ClientEvents {
 public:
   TuiApp(int fd, SavedConfig config, std::filesystem::path config_file,
@@ -41,8 +45,8 @@ public:
   void on_server_closed() override;
 
 private:
-  static constexpr int kLogHeight = 8;
   static constexpr std::size_t kMaxLogLines = 200;
+  static constexpr int kLobbyButtonCount = 7;
 
   struct LogLine {
     std::string text;
@@ -50,7 +54,6 @@ private:
   };
 
   enum class WizardStep {
-    NAME,
     MIN_USERS,
     MAX_USERS,
     ROUNDS,
@@ -60,6 +63,9 @@ private:
     PASSWORD,
     DONE,
   };
+
+  enum class LobbyPane { BUTTONS, ROOMS };
+  enum class TextEntry { NONE, NAME, PASSWORD, TOKEN };
 
   // ncurses color pairs.
   enum Color : int {
@@ -91,6 +97,22 @@ private:
   bool started_ = false; // ncurses initialized (for safe cleanup)
 
   std::deque<LogLine> log_;
+  std::deque<LogLine> chat_log_;
+  std::string recv_buffer_;
+
+  // Lobby button-mode state.
+  LobbyPane lobby_pane_ = LobbyPane::BUTTONS;
+  int lobby_button_ = 0;
+  int lobby_room_ = 0;
+  long lobby_profile_ = 1;
+  TextEntry text_entry_ = TextEntry::NONE;
+
+  // Ready count parsed from server messages while waiting in a room.
+  int ready_count_ = -1;
+  int ready_total_ = 0;
+  // Property ownership of other players, tracked from server messages
+  // (the game state only carries your own properties).
+  std::map<std::string, std::vector<int>> owned_properties_;
 
   // Single-line editor state.
   std::string input_;
@@ -101,14 +123,13 @@ private:
 
   // Interactive `config` wizard state.
   bool wizard_active_ = false;
-  WizardStep wizard_step_ = WizardStep::NAME;
+  WizardStep wizard_step_ = WizardStep::MIN_USERS;
   long wizard_profile_ = 1;
-  std::string wizard_name_;
   RoomConfig wizard_setting_;
 
   WINDOW *header_ = nullptr;
-  WINDOW *main_ = nullptr;
-  WINDOW *log_win_ = nullptr;
+  WINDOW *main_ = nullptr; // left pane
+  WINDOW *side_ = nullptr; // right pane: lobby rooms/log, room/game chat
   WINDOW *input_win_ = nullptr;
   WINDOW *hint_ = nullptr;
 
@@ -118,16 +139,25 @@ private:
   void draw_header();
   void draw_main();
   void draw_main_lobby();
+  void draw_side_lobby();
   void draw_main_room();
   void draw_main_game();
-  void draw_log();
+  void draw_chat();
+  void draw_log_into(WINDOW *win, int top, int height);
   void draw_input();
   void draw_hint();
 
   void log(std::string text, int color_pair = 0);
+  void log_chat(std::string text, int color_pair = 0);
   void log_error(std::string text) { log(std::move(text), COLOR_ERROR); }
+  void track_server_message(const std::string &line);
 
   void handle_key(int ch);
+  bool handle_lobby_key(int ch); // true when consumed by button mode
+  void activate_lobby_button();
+  void join_selected_room(const std::string &password);
+  void start_text_entry(TextEntry entry, const std::string &initial);
+  std::vector<std::string> lobby_button_labels() const;
   void submit_input();
   void execute_command(const std::string &line);
 
