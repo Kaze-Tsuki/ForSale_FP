@@ -36,6 +36,27 @@ void send_transfer_room(int fd) {
   NoteMsg pkt{CmdType::NOTIFY, NoteType::TRANSFER_ROOM, ""};
   send(fd, &pkt, 256, MSG_NOSIGNAL);
 }
+void send_transfer_game(int fd) {
+  NoteMsg pkt{CmdType::NOTIFY, NoteType::TRANSFER_GAME, ""};
+  send(fd, &pkt, 256, MSG_NOSIGNAL);
+}
+// Distribute the rejoin token: the user_id assigned at registration,
+// sent as a decimal string in LoginMsg::uuid. The client saves it in
+// its config and presents it in the lobby to rejoin after disconnecting.
+void send_token(int fd, uint16_t user_id) {
+  LoginMsg pkt{};
+  pkt.cmd = CmdType::LOGIN;
+  snprintf(pkt.uuid, sizeof(pkt.uuid), "%u",
+           static_cast<unsigned>(user_id));
+  send(fd, &pkt, 256, MSG_NOSIGNAL);
+}
+void send_error_text(int fd, const char *msg) {
+  NoteMsg pkt{};
+  pkt.cmd = CmdType::ERROR_MSG;
+  pkt.note = NoteType::PURE_TEXT;
+  snprintf(pkt.ctrl_msg, sizeof(pkt.ctrl_msg), "%s", msg);
+  send(fd, &pkt, 256, MSG_NOSIGNAL);
+}
 // return if game stage startable
 bool create_ready_msg(NoteMsg *pkt, int ready_users, int all_users,
                       int user_low_nound) {
@@ -118,21 +139,54 @@ void GameRoom::close_room(bool do_wait_thread) {
           RoomComm{RoomEvent::NORMMAL_CONNECTION, users[i].fd});
     }
   }
+  // Connections still queued (e.g. a rejoin that arrived as the game
+  // ended) go back to the lobby instead of being stranded. Their
+  // tokens were deregistered above, so they cannot rejoin again.
+  while (!ev_qu_.is_empty()) {
+    RoomComm msg = ev_qu_.get();
+    ctx_->lobby_pool_->push_connection(
+        RoomComm{RoomEvent::NORMMAL_CONNECTION, msg.connfd});
+  }
   // deregister itself by remove from map
   ctx_->session_mgr_->destroy_room(room_id);
 }
 
-void GameRoom::handle_rejoin(int fd, int uid) {
-  for (auto &status : users) {
-    if (status.user_id == uid)
-      status.fd = fd;
+bool GameRoom::handle_rejoin(int fd, int uid) {
+  int idx = -1;
+  for (int i = 0; i < static_cast<int>(users.size()); ++i) {
+    if (users[i].user_id == uid)
+      idx = i;
   }
+  if (idx < 0)
+    return false;
+  // This connection already belongs to a different player in the room.
+  const int existing = get_user(fd);
+  if (existing >= 0 && existing != idx)
+    return false;
+
+  // Replace any previous connection for this player so only the new
+  // fd can act as them.
+  const int old_fd = users[idx].fd;
+  if (old_fd > 0 && old_fd != fd) {
+    fds.erase(std::remove_if(fds.begin(), fds.end(),
+                             [old_fd](const pollfd &entry) {
+                               return entry.fd == old_fd;
+                             }),
+              fds.end());
+    close(old_fd);
+  }
+  users[idx].fd = fd;
+  bool in_poll_list = false;
   for (auto &entry : fds) {
     if (entry.fd == fd)
-      return;
+      in_poll_list = true;
   }
-  fds.push_back({fd, POLLIN, 0});
-  // TODO: send current state
+  if (!in_poll_list)
+    fds.push_back({fd, POLLIN, 0});
+  printf("[GameRoom][handle_rejoin] uid=%d rejoined room_id=%u fd=%d\n", uid,
+         room_id, fd);
+  fflush(stdout);
+  return true;
 }
 
 void GameRoom::run() {
@@ -151,7 +205,17 @@ void GameRoom::run() {
           printf("[GameRoom][run] duplicate connection fd=%d ignored\n",
                  msg.connfd);
           fflush(stdout);
+        } else if (state.stage != GameStage::WAITING) {
+          // ENTER_ROOM after the game has started: new players cannot
+          // join mid-game (their index would fall outside the per-game
+          // arrays). Send them back to the lobby; only a rejoin token
+          // gets a disconnected player back in.
+          send_error_text(msg.connfd,
+                          "Game already started. Use 'rejoin' with your "
+                          "user token if you were in this game.");
+          ctx_->lobby_pool_->push_connection(msg);
         } else if (users.size() >= config->max_users) {
+          send_error_text(msg.connfd, "Room is full.");
           ctx_->lobby_pool_->push_connection(msg);
         } else {
           fds.push_back(pollfd{msg.connfd, POLLIN, 0});
@@ -159,6 +223,7 @@ void GameRoom::run() {
 
           send_transfer_room(msg.connfd);
           send_rule(msg.connfd, config, room_id);
+          send_token(msg.connfd, users.back().user_id);
 
           NoteMsg pkt;
           create_ready_msg(&pkt, prepared_count(), users.size(),
@@ -166,10 +231,31 @@ void GameRoom::run() {
           send(msg.connfd, &pkt, 256, MSG_NOSIGNAL);
         }
       } else if (msg.ev == RoomEvent::REJOIN_CONNECTION) {
-        handle_rejoin(msg.connfd, msg.uid);
-
-        send_transfer_room(msg.connfd);
-        send_rule(msg.connfd, config, room_id);
+        if (handle_rejoin(msg.connfd, msg.uid)) {
+          send_transfer_room(msg.connfd);
+          send_rule(msg.connfd, config, room_id);
+          send_token(msg.connfd, static_cast<uint16_t>(msg.uid));
+          if (state.stage == GameStage::BID_PROPERTY ||
+              state.stage == GameStage::BID_CHECK) {
+            send_transfer_game(msg.connfd);
+            char text[254];
+            const int idx = get_user(msg.connfd);
+            snprintf(text, sizeof(text), "%s rejoined the game.",
+                     idx >= 0 ? users[idx].name : "A player");
+            broadcast_text(text);
+            send_game_state();
+          } else if (state.stage == GameStage::WAITING) {
+            NoteMsg pkt;
+            create_ready_msg(&pkt, prepared_count(), users.size(),
+                             config->min_users);
+            send(msg.connfd, &pkt, 256, MSG_NOSIGNAL);
+          }
+        } else {
+          send_error_text(msg.connfd,
+                          "Invalid or expired rejoin token.");
+          ctx_->lobby_pool_->push_connection(
+              RoomComm{RoomEvent::NORMMAL_CONNECTION, msg.connfd});
+        }
       }
     }
     // update every second
@@ -404,7 +490,10 @@ void GameRoom::chat_msg(int fd, RawPacket *in, RawPacket *out) {
   int user_idx = get_user(fd);
   memcpy(out, in, 256);
   ChatMsg *tmp = (ChatMsg *)out;
-  memcpy(tmp->name, users[user_idx].name, 50);
+  if (user_idx >= 0)
+    memcpy(tmp->name, users[user_idx].name, 50);
+  else
+    snprintf(tmp->name, sizeof(tmp->name), "unknown");
 }
 
 int GameRoom::prepared_count() const {

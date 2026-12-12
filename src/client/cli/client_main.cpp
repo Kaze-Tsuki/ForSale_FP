@@ -159,6 +159,19 @@ int main(int argc, char **argv) {
             }
           }
         }
+      } else if (command == "rejoin") {
+        if (stage != ClientStage::LOBBY) {
+          std::puts("Rejoin is available only in the lobby.");
+        } else {
+          std::string token =
+              argument.empty() ? config.rejoin_token : argument;
+          if (token.empty()) {
+            std::puts("No saved rejoin token. Usage: rejoin <token>");
+          } else {
+            std::printf("Rejoining with token %s...\n", token.c_str());
+            send_rejoin(fd, config, token);
+          }
+        }
       } else if (command == "chat") {
         if (stage == ClientStage::LOBBY) {
           std::puts("Chat is available only in a room.");

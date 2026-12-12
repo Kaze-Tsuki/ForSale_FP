@@ -64,6 +64,15 @@ void send_login(int fd, const SavedConfig &config) {
   send_packet(fd, &packet);
 }
 
+void send_rejoin(int fd, const SavedConfig &config, const std::string &token) {
+  LoginMsg packet{};
+  packet.cmd = CmdType::LOGIN;
+  std::snprintf(packet.name, sizeof(packet.name), "%s", config.name.c_str());
+  std::memcpy(packet.uuid, token.c_str(),
+              std::min(token.size(), sizeof(packet.uuid) - 1));
+  send_packet(fd, &packet);
+}
+
 void send_chat(int fd, const std::string &text) {
   ChatMsg packet{};
   packet.cmd = CmdType::CHAT;

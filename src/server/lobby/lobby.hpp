@@ -6,7 +6,9 @@
 #include "../srv_lib/room.hpp"
 #include "data/packet.hpp"
 #include <memory>
+#include <string>
 #include <sys/poll.h>
+#include <unordered_map>
 #include <vector>
 
 #define LOBBY_THREAD_AMOUNT 4
@@ -18,6 +20,8 @@ private:
   int hold_connections;
   ServerContext *ctx_;
   std::vector<struct pollfd> pollfds;
+  // Partial 256-byte packets per connection, completed on later polls.
+  std::unordered_map<int, std::string> recv_buffers;
 
   bool process_pkt(int fd, RawPacket *in, RawPacket *out);
 

@@ -37,6 +37,8 @@ struct ClientGameState {
 int connect_server(const char *ip, int port);
 bool send_packet(int fd, const void *packet);
 void send_login(int fd, const SavedConfig &config);
+// Present a user token in the lobby to rejoin the game it belongs to.
+void send_rejoin(int fd, const SavedConfig &config, const std::string &token);
 void send_chat(int fd, const std::string &text);
 RoomSetting make_room_setting(const RoomConfig &config);
 // Each returns false and fills `error` when the action is not allowed now.

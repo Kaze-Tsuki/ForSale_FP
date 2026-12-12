@@ -30,6 +30,9 @@
 2. CmdType: ENTER_ROOM
   - room_setting: empty
   - room_id, password: fill
+  - Only accepted while the room is waiting to start. Once the game
+    has started, new players are rejected; a disconnected player
+    returns with the rejoin flow below instead.
 
 ### ChatMsg
 
@@ -43,9 +46,17 @@
 ### LoginMsg
 
 - Server
-  - uid: fill
+  - uuid: the player's user token (their `user_id` as a decimal
+    string), distributed when they join a room. The client saves it
+    for rejoining.
 - Client
   - name: fill
+  - uuid: in a room, the previously saved token (ignored by the
+    server, which replies with the current token); in the lobby,
+    presenting a token is a rejoin request. The lobby looks up the
+    token's room and hands the connection to it as a rejoin event.
+    Tokens are deregistered when the game ends, so a token from a
+    finished game is rejected as invalid/expired.
 
 ### LIST_ROOM response
 

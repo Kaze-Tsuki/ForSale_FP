@@ -74,7 +74,7 @@ private:
 
   // idx: index in the fds
   void user_leave(int idx);
-  void handle_rejoin(int fd, int uid);
+  bool handle_rejoin(int fd, int uid);
 
   void init_game();
 

@@ -24,8 +24,16 @@ protected:
 
 public:
   bool push_event(RoomComm msg) {
-    if (is_accepting.load() == false)
+    // New players are only accepted while the room is waiting
+    // (is_accepting is cleared when the game starts). A rejoining
+    // player, identified by their user token, must still get in
+    // after the game has started.
+    if (msg.ev == RoomEvent::REJOIN_CONNECTION) {
+      if (!running_.load())
+        return false;
+    } else if (!is_accepting.load()) {
       return false;
+    }
     ev_qu_.put(msg);
     return true;
   }

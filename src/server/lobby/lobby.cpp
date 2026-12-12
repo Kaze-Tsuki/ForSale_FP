@@ -8,6 +8,7 @@
 #include <arpa/inet.h>
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <ranges>
@@ -90,28 +91,45 @@ void Lobby::run() {
     }
     if (ret == 0)
       continue;
-    RawPacket pkt_in, pkt_out;
-    for (int i = 0; i < pollfds.size(); ++i) {
+    for (int i = 0; i < static_cast<int>(pollfds.size()); ++i) {
       auto &pollfd = pollfds[i];
-      int valread = recv(pollfd.fd, &pkt_in, 256, MSG_NOSIGNAL);
-      printf("[Lobby] recv fd=%d bytes=%d cmd=%u\n", pollfd.fd, valread,
-             static_cast<unsigned>(pkt_in.cmd));
-      fflush(stdout);
-      if (valread == 0) {
+      // Only read connections poll() reported readable. Reading every
+      // fd in the list blocks this lobby thread on the first silent
+      // connection, so enter/rejoin packets from later fds in the
+      // same lobby were never processed.
+      if (!(pollfd.revents & (POLLIN | POLLHUP | POLLERR)))
+        continue;
+      const int fd = pollfd.fd;
+      std::string &buffer = recv_buffers[fd];
+      char chunk[256];
+      int valread = recv(fd, chunk, sizeof(chunk) - buffer.size(),
+                         MSG_NOSIGNAL);
+      if (valread <= 0) {
         // user close
+        recv_buffers.erase(fd);
         pollfds.erase(pollfds.begin() + i);
         i--;
         continue;
       }
+      buffer.append(chunk, static_cast<size_t>(valread));
+      if (buffer.size() < sizeof(RawPacket))
+        continue; // partial packet; wait for the rest
+      RawPacket pkt_in, pkt_out;
+      memcpy(&pkt_in, buffer.data(), sizeof(pkt_in));
+      buffer.clear();
+      printf("[Lobby] recv fd=%d bytes=%d cmd=%u\n", fd, valread,
+             static_cast<unsigned>(pkt_in.cmd));
+      fflush(stdout);
 
-      if (process_pkt(pollfd.fd, &pkt_in, &pkt_out)) {
-        // user close
+      if (process_pkt(fd, &pkt_in, &pkt_out)) {
+        // fd transferred to a game room
+        recv_buffers.erase(fd);
         pollfds.erase(pollfds.begin() + i);
         i--;
         continue;
       }
       if (pkt_out.cmd != CmdType::NO_MSG)
-        send(pollfd.fd, &pkt_out, 256, MSG_NOSIGNAL);
+        send(fd, &pkt_out, 256, MSG_NOSIGNAL);
     }
   }
 }
@@ -155,6 +173,20 @@ bool Lobby::process_pkt(int fd, RawPacket *in, RawPacket *out) {
       if (success) {
         return true;
       }
+      // Room exists but is not accepting new players: the game has
+      // already started (or the room is closing). A disconnected
+      // player gets back in with their user token via LOGIN/rejoin.
+      printf("[Lobby] ENTER_ROOM not accepting fd=%d room_id=%u\n", fd,
+             r->room_id);
+      fflush(stdout);
+      memset(out, 0, sizeof(*out));
+      NoteMsg *err = reinterpret_cast<NoteMsg *>(out);
+      err->cmd = CmdType::ERROR_MSG;
+      err->note = NoteType::PURE_TEXT;
+      snprintf(err->ctrl_msg, sizeof(err->ctrl_msg),
+               "Game already started. Use 'rejoin' with your user token "
+               "if you were in this game.");
+      return false;
     }
 
     printf("[Lobby] ENTER_ROOM rejected from fd=%d room_id=%u\n", fd,
@@ -168,6 +200,36 @@ bool Lobby::process_pkt(int fd, RawPacket *in, RawPacket *out) {
              "Room not found or wrong password.");
     return false;
 
+  } else if (in->cmd == CmdType::LOGIN) {
+    // Rejoin: the client presents the user token (user_id) it was
+    // given when it joined a room. Look up that player's room and
+    // hand the connection to it as a REJOIN_CONNECTION event. Tokens
+    // are deregistered when the game ends, so an expired token (or
+    // one from a finished game) finds no room.
+    LoginMsg *login = (LoginMsg *)in;
+    login->uuid[sizeof(login->uuid) - 1] = '\0';
+    char *end = nullptr;
+    long uid = std::strtol(login->uuid, &end, 10);
+    std::shared_ptr<GameRoom> room;
+    if (end != login->uuid && *end == '\0' && uid >= 0 && uid <= 65535) {
+      room = ctx_->session_mgr_->get_room_by_uid(
+          static_cast<uint16_t>(uid));
+    }
+    if (room && room->push_event({RoomEvent::REJOIN_CONNECTION, fd,
+                                   static_cast<uint16_t>(uid)})) {
+      printf("[Lobby] rejoin fd=%d uid=%ld\n", fd, uid);
+      fflush(stdout);
+      return true;
+    }
+    printf("[Lobby] rejoin rejected fd=%d token=%s\n", fd, login->uuid);
+    fflush(stdout);
+    memset(out, 0, sizeof(*out));
+    NoteMsg *err = reinterpret_cast<NoteMsg *>(out);
+    err->cmd = CmdType::ERROR_MSG;
+    err->note = NoteType::PURE_TEXT;
+    snprintf(err->ctrl_msg, sizeof(err->ctrl_msg),
+             "Invalid or expired rejoin token.");
+    return false;
   } else if (in->cmd == CmdType::CREATE_ROOM) {
     RoomMsg *ro = (RoomMsg *)in;
 
@@ -218,7 +280,6 @@ bool Lobby::process_pkt(int fd, RawPacket *in, RawPacket *out) {
     // remove the user from lobby
     return true;
   }
-  // TODO: Rejoin room
 
   // nothing to do
   out->cmd = CmdType::NO_MSG;

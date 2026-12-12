@@ -450,7 +450,7 @@ void TuiApp::draw_hint() {
   if (wizard_active_) {
     hint = "Enter: confirm (empty keeps current)   Esc: cancel";
   } else if (stage_ == ClientStage::LOBBY) {
-    hint = "list | create [n] | join <id> [password] | settings | config "
+    hint = "list | create [n] | join <id> [password] | rejoin | settings | "
            "[n] | help | "
            "quit";
   } else if (stage_ == ClientStage::ROOM) {
@@ -613,6 +613,18 @@ void TuiApp::execute_command(const std::string &line) {
     cmd_join(argument);
   } else if (command == "create") {
     cmd_create(argument);
+  } else if (command == "rejoin") {
+    if (stage_ != ClientStage::LOBBY) {
+      log_error("Rejoin is available only in the lobby.");
+    } else {
+      std::string token = argument.empty() ? config_.rejoin_token : argument;
+      if (token.empty()) {
+        log_error("No saved rejoin token. Usage: rejoin <token>");
+      } else {
+        log("Rejoining with token " + token + "...");
+        send_rejoin(fd_, config_, token);
+      }
+    }
   } else if (command == "chat") {
     if (stage_ == ClientStage::LOBBY) {
       log_error("Chat is available only in a room.");
@@ -820,6 +832,7 @@ void TuiApp::print_help() {
     log("  config [number] - edit player name and that room setting");
     log("  create [number] - create using a saved setting (default: 1)");
     log("  join <id> [password] - enter a room (password for private)");
+    log("  rejoin [token] - rejoin your game (default: saved token)");
     log("  quit");
   } else if (stage_ == ClientStage::ROOM) {
     log("Room commands:");
