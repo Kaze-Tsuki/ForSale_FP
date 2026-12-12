@@ -114,6 +114,7 @@ private:
   int lobby_button_ = 0;
   int lobby_room_ = 0;
   long lobby_profile_ = 1;
+  long lobby_page_ = 1; // room list page shown by Refresh Rooms
   TextEntry text_entry_ = TextEntry::NONE;
   int pending_join_id_ = -1; // room id typed for Join by Room ID
 

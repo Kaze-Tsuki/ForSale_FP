@@ -103,9 +103,16 @@ int main(int argc, char **argv) {
         send_packet(fd, &packet);
         running = false;
       } else if (command == "list") {
-        RawPacket packet{};
-        packet.cmd = CmdType::LIST_ROOM;
-        send_packet(fd, &packet);
+        char *end = nullptr;
+        unsigned long page =
+            argument.empty() ? 1 : std::strtoul(argument.c_str(), &end, 10);
+        if ((!argument.empty() &&
+             (end == argument.c_str() || *end != '\0')) ||
+            page > 0xFFFFFFFFul) {
+          std::puts("Usage: list [page]");
+        } else {
+          send_list_room(fd, static_cast<uint32_t>(page));
+        }
       } else if (command == "join" || command == "enter") {
         if (stage != ClientStage::LOBBY) {
           std::puts("You must leave the room before joining another room.");

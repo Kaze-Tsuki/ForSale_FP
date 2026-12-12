@@ -89,11 +89,7 @@ int TuiApp::run() {
                 server_ip_.c_str(), server_port_, config_.name.c_str());
   log(buffer);
   log("Use arrow keys and Enter in the lobby.");
-  {
-    RawPacket packet{};
-    packet.cmd = CmdType::LIST_ROOM;
-    send_packet(fd_, &packet);
-  }
+  send_list_room(fd_, static_cast<uint32_t>(lobby_page_));
   draw_all();
 
   while (running_) {
@@ -127,9 +123,7 @@ int TuiApp::run() {
           stage_changed = true;
           if (stage_ == ClientStage::LOBBY) {
             has_room_rule_ = false;
-            RawPacket list{};
-            list.cmd = CmdType::LIST_ROOM;
-            send_packet(fd_, &list);
+            send_list_room(fd_, static_cast<uint32_t>(lobby_page_));
           }
           if (stage_ == ClientStage::GAME)
             owned_properties_.clear();
@@ -381,7 +375,8 @@ void TuiApp::draw_main() {
 std::vector<std::string> TuiApp::lobby_button_labels() const {
   char buf[128];
   std::vector<std::string> labels;
-  labels.push_back("Refresh Rooms");
+  std::snprintf(buf, sizeof(buf), "Refresh Rooms  (page %ld)", lobby_page_);
+  labels.push_back(buf);
   std::snprintf(buf, sizeof(buf), "Create Room  (setting %ld)", lobby_profile_);
   labels.push_back(buf);
   labels.push_back("Join Selected Room");
@@ -418,7 +413,7 @@ void TuiApp::draw_main_lobby() {
   ++y;
   put_line(main_, y++, "Up/Down: select", colors_ ? COLOR_HINT : 0);
   put_line(main_, y++, "Tab: buttons / rooms", colors_ ? COLOR_HINT : 0);
-  put_line(main_, y++, "Left/Right: setting no.", colors_ ? COLOR_HINT : 0);
+  put_line(main_, y++, "Left/Right: page / setting no.", colors_ ? COLOR_HINT : 0);
   put_line(main_, y++, "Enter: activate", colors_ ? COLOR_HINT : 0);
 }
 
@@ -426,7 +421,11 @@ void TuiApp::draw_side_lobby() {
   werase(side_);
   int height = getmaxy(side_);
   int y = 0;
-  put_line(side_, y++, "Rooms", colors_ ? COLOR_TURN : 0);
+    {
+    char title[64];
+    std::snprintf(title, sizeof(title), "Rooms (page %ld)", lobby_page_);
+    put_line(side_, y++, title, colors_ ? COLOR_TURN : 0);
+  }
   put_line(side_, y++, " ID   Players  Capacity  Rounds", 0);
   if (rooms_.empty()) {
     put_line(side_, y++, " (none - Refresh Rooms)", 0);
@@ -1139,13 +1138,18 @@ bool TuiApp::handle_lobby_key(int ch) {
   case 'h':
     if (lobby_pane_ == LobbyPane::ROOMS)
       lobby_pane_ = LobbyPane::BUTTONS;
-    else
+    else if (lobby_button_ == 0) {
+      if (lobby_page_ > 1)
+        --lobby_page_;
+    } else
       cycle_profile(-1);
     return true;
   case KEY_RIGHT:
   case 'l':
-    if (lobby_pane_ == LobbyPane::BUTTONS &&
-        (lobby_button_ == 1 || lobby_button_ == 6))
+    if (lobby_pane_ == LobbyPane::BUTTONS && lobby_button_ == 0)
+      ++lobby_page_; // no upper bound: empty page just lists nothing
+    else if (lobby_pane_ == LobbyPane::BUTTONS &&
+             (lobby_button_ == 1 || lobby_button_ == 6))
       cycle_profile(1);
     else
       lobby_pane_ = LobbyPane::ROOMS;
@@ -1237,12 +1241,9 @@ void TuiApp::join_room_by_id(uint16_t room_id, const std::string &password) {
 
 void TuiApp::activate_lobby_button() {
   switch (lobby_button_) {
-  case 0: { // Refresh Rooms
-    RawPacket packet{};
-    packet.cmd = CmdType::LIST_ROOM;
-    send_packet(fd_, &packet);
+  case 0: // Refresh Rooms (page chosen with Left/Right)
+    send_list_room(fd_, static_cast<uint32_t>(lobby_page_));
     break;
-  }
   case 1: // Create Room
     cmd_create(std::to_string(lobby_profile_));
     break;
@@ -1354,9 +1355,16 @@ void TuiApp::execute_command(const std::string &line) {
     clean_quit_ = true;
     running_ = false;
   } else if (command == "list") {
-    RawPacket packet{};
-    packet.cmd = CmdType::LIST_ROOM;
-    send_packet(fd_, &packet);
+    char *end = nullptr;
+    long page = argument.empty() ? lobby_page_
+                                 : std::strtol(argument.c_str(), &end, 10);
+    if (!argument.empty() && (end == argument.c_str() || *end != '\0')) {
+      log_error("Usage: list [page]");
+    } else {
+      if (page >= 1)
+        lobby_page_ = page;
+      send_list_room(fd_, static_cast<uint32_t>(page));
+    }
   } else if (command == "join" || command == "enter") {
     cmd_join(argument);
   } else if (command == "create") {

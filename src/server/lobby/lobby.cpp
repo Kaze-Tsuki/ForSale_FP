@@ -148,10 +148,17 @@ bool Lobby::process_pkt(int fd, RawPacket *in, RawPacket *out) {
     out->cmd = CmdType::LIST_ROOM;
     constexpr size_t max_rooms =
         (sizeof(out->payload) - 1) / sizeof(RoomInfoBrief);
+    // Request payload[0..3] is the 1-based page in network byte
+    // order (0 also means the first page, for old clients that sent
+    // an all-zero payload). No range check: a page past the end
+    // simply returns an empty list.
+    uint32_t net_page = 0;
+    memcpy(&net_page, in->payload, sizeof(net_page));
+    uint32_t page = ntohl(net_page);
+    size_t offset = page == 0 ? 0 : static_cast<size_t>(page - 1) * max_rooms;
     uint8_t count = 0;
-    for (const auto &room : *data) {
-      if (count == max_rooms)
-        break;
+    for (size_t i = offset; i < data->size() && count < max_rooms; ++i) {
+      const auto &room = (*data)[i];
       RoomInfoBrief packed = room;
       packed.room_id = htons(packed.room_id);
       memcpy(out->payload + 1 + count * sizeof(packed), &packed,

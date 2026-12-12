@@ -58,9 +58,12 @@
     Tokens are deregistered when the game ends, so a token from a
     finished game is rejected as invalid/expired.
 
-### LIST_ROOM response
+### LIST_ROOM
 
-- `payload[0]`: number of room records
+- Request `payload[0..3]`: 1-based page number in network byte order
+  (0 also means the first page). 42 rooms per page; a page past the
+  end returns an empty list. No other page validation.
+- Response `payload[0]`: number of room records on that page
 - Remaining payload: packed `RoomInfoBrief` records, with `room_id` in network
   byte order. Each record contains `room_id`, `min_users`, `max_users`,
   `cur_users`, and `rounds`.

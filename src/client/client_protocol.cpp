@@ -73,6 +73,14 @@ void send_rejoin(int fd, const SavedConfig &config, const std::string &token) {
   send_packet(fd, &packet);
 }
 
+void send_list_room(int fd, uint32_t page) {
+  RawPacket packet{};
+  packet.cmd = CmdType::LIST_ROOM;
+  uint32_t net_page = htonl(page);
+  std::memcpy(packet.payload, &net_page, sizeof(net_page));
+  send_packet(fd, &packet);
+}
+
 void send_chat(int fd, const std::string &text) {
   ChatMsg packet{};
   packet.cmd = CmdType::CHAT;

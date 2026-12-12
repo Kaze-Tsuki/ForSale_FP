@@ -44,7 +44,7 @@ int8_t read_sbyte(const char *prompt, int8_t fallback) {
 
 void print_lobby_menu() {
   std::puts("\nLobby commands:");
-  std::puts("  list            - list visible rooms");
+  std::puts("  list [page]     - list visible rooms (42 per page)");
   std::puts("  settings        - list saved room settings");
   std::puts("  config [number] - edit player name and that room setting");
   std::puts("  create [number] - create using a saved setting (default: 1)");

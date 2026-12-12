@@ -40,6 +40,10 @@ void send_login(int fd, const SavedConfig &config);
 // Present a user token in the lobby to rejoin the game it belongs to.
 void send_rejoin(int fd, const SavedConfig &config, const std::string &token);
 void send_chat(int fd, const std::string &text);
+// Request one page of the visible room list (42 rooms per page).
+// Pages are 1-based; page 0 also means the first page (old clients
+// sent an all-zero payload). Out-of-range pages return an empty list.
+void send_list_room(int fd, uint32_t page);
 RoomSetting make_room_setting(const RoomConfig &config);
 // Each returns false and fills `error` when the action is not allowed now.
 bool can_submit_bid(const ClientGameState &game_state, long price,
