@@ -133,6 +133,8 @@ int TuiApp::run() {
           }
           if (stage_ == ClientStage::GAME)
             owned_properties_.clear();
+          game_focus_ = GameFocus::ACTIONS;
+          action_sel_ = 0;
         }
       }
       if (stage_changed)
@@ -197,6 +199,7 @@ void TuiApp::on_room_entered(uint16_t room_id, RoomSetting rule) {
   has_room_rule_ = true;
   ready_count_ = -1;
   ready_total_ = 0;
+  ready_sent_ = false;
 }
 
 void TuiApp::track_server_message(const std::string &line) {
@@ -240,8 +243,15 @@ void TuiApp::track_server_message(const std::string &line) {
   }
 }
 
-void TuiApp::on_game_state(const GameStateMsg &) {
+void TuiApp::on_game_state(const GameStateMsg &state) {
   // handle_packet already stored the state into game_state_.
+  if (state.stage == GameStage::BID_PROPERTY &&
+      bid_amount_ <= state.highest_bid)
+    bid_amount_ = state.highest_bid + 1;
+  if (state.stage != last_game_stage_) {
+    last_game_stage_ = state.stage;
+    action_sel_ = 0; // button list changes with the phase
+  }
 }
 
 void TuiApp::on_server_closed() {
@@ -254,7 +264,7 @@ void TuiApp::setup_windows() {
   // header / body / input / hint. The body is split into a left pane
   // (lobby buttons, or room/game status) and a right pane (lobby room
   // list, or the fixed chat window in a room/game).
-  int body_h = LINES - 3;
+  int body_h = stage_ == ClientStage::LOBBY ? LINES - 3 : LINES - 2;
   if (body_h < 1)
     body_h = 1;
   int left_w;
@@ -275,10 +285,11 @@ void TuiApp::setup_windows() {
   hint_ = newwin(1, COLS, 2 + body_h, 0);
   keypad(input_win_, TRUE);
   nodelay(input_win_, TRUE);
-  curs_set(stage_ == ClientStage::LOBBY && !wizard_active_ &&
-                   text_entry_ == TextEntry::NONE
-               ? 0
-               : 1);
+  curs_set(wizard_active_ || text_entry_ != TextEntry::NONE ||
+                   (stage_ != ClientStage::LOBBY &&
+                    game_focus_ == GameFocus::CHAT)
+               ? 1
+               : 0);
 }
 
 void TuiApp::destroy_windows() {
@@ -324,7 +335,9 @@ void TuiApp::draw_all() {
   wnoutrefresh(main_);
   wnoutrefresh(side_);
   wnoutrefresh(hint_);
-  wnoutrefresh(input_win_); // last: leaves the cursor in the input line
+  wnoutrefresh(input_win_);
+  if (stage_ != ClientStage::LOBBY && game_focus_ == GameFocus::CHAT)
+    wnoutrefresh(side_); // last: cursor in the chat input
   doupdate();
 }
 
@@ -512,18 +525,49 @@ void TuiApp::draw_chat() {
     }
     wrapped.push_back({rest, line.color_pair});
   }
-  int avail = height - 1;
+  int avail = height - 3; // title + separator + chat input row
+  if (avail < 0)
+    avail = 0;
   std::size_t start = wrapped.size() > static_cast<std::size_t>(avail)
                           ? wrapped.size() - avail
                           : 0;
   int y = 1;
-  for (std::size_t i = start; i < wrapped.size() && y < height; ++i, ++y) {
+  for (std::size_t i = start; i < wrapped.size() && y < 1 + avail;
+       ++i, ++y) {
     int pair = colors_ ? wrapped[i].color_pair : 0;
     if (pair != 0)
       wattron(side_, COLOR_PAIR(pair));
     mvwaddnstr(side_, y, 0, wrapped[i].text.c_str(), width);
     if (pair != 0)
       wattroff(side_, COLOR_PAIR(pair));
+  }
+  // Chat input directly under the messages.
+  int input_y = height - 1;
+  if (input_y > 1) {
+    mvwhline(side_, input_y - 1, 0, '-', width);
+    bool focused = game_focus_ == GameFocus::CHAT;
+    std::string prompt = focused ? "chat> " : "[Tab] chat> ";
+    if (focused)
+      wattron(side_, A_BOLD);
+    else if (colors_)
+      wattron(side_, COLOR_PAIR(COLOR_HINT));
+    mvwaddnstr(side_, input_y, 0, prompt.c_str(), width);
+    int text_w = width - static_cast<int>(prompt.size());
+    if (text_w > 0) {
+      std::size_t offset = 0;
+      if (cursor_ >= static_cast<std::size_t>(text_w))
+        offset = cursor_ - text_w + 1;
+      if (offset > input_.size())
+        offset = input_.size();
+      mvwaddnstr(side_, input_y, static_cast<int>(prompt.size()),
+                 input_.c_str() + offset, text_w);
+      wmove(side_, input_y,
+            static_cast<int>(prompt.size() + (cursor_ - offset)));
+    }
+    if (focused)
+      wattroff(side_, A_BOLD);
+    else if (colors_)
+      wattroff(side_, COLOR_PAIR(COLOR_HINT));
   }
 }
 
@@ -575,9 +619,7 @@ void TuiApp::draw_main_room() {
     put_line(main_, y++, "Others join via 'Join by Room ID'.", 0);
     ++y;
   }
-  put_line(main_, y++, "Type 'ready' when everyone is here.", 0);
-  put_line(main_, y++, "Chat with: chat <message>", 0);
-  put_line(main_, y++, "Leave with: leave", 0);
+  draw_game_buttons(y);
 }
 
 void TuiApp::draw_main_game() {
@@ -620,7 +662,7 @@ void TuiApp::draw_main_game() {
     }
     put_line(main_, y++, line, colors_ ? COLOR_TURN : 0);
   } else if (st.stage == GameStage::BID_CHECK) {
-    put_line(main_, y++, "Sell: sell <property> (or pass)", 0);
+    put_line(main_, y++, "Choose a property to sell, or pass.", 0);
   }
   ++y;
 
@@ -678,10 +720,14 @@ void TuiApp::draw_main_game() {
       props += " (none)";
     put_line(main_, y++, props, colors_ ? COLOR_CARDS : 0);
   }
+  ++y;
+  draw_game_buttons(y);
 }
 
 void TuiApp::draw_input() {
   werase(input_win_);
+  if (stage_ != ClientStage::LOBBY && !wizard_active_)
+    return; // room/game: buttons + chat input in the right pane
   std::string prompt = input_prompt();
   int width = getmaxx(input_win_);
   std::size_t text_w =
@@ -710,14 +756,13 @@ void TuiApp::draw_hint() {
   } else if (stage_ == ClientStage::LOBBY) {
     hint = "Up/Down: select   Tab: buttons/rooms   Left/Right: setting   "
            "Enter: activate";
-  } else if (stage_ == ClientStage::ROOM) {
-    hint = "ready | chat <msg> | leave | help | quit";
+  } else if (game_focus_ == GameFocus::CHAT) {
+    hint = "Chat: type + Enter to send   Tab/Esc: back to buttons";
   } else {
-    hint = "bid <price> | pass | sell <property> | chat <msg> | leave | help "
-           "| quit";
+    hint = "Up/Down: select action   Left/Right: bid amount   Enter: "
+           "activate   Tab: chat";
   }
-  if (stage_ != ClientStage::LOBBY || wizard_active_ ||
-      text_entry_ != TextEntry::NONE)
+  if (wizard_active_ || text_entry_ != TextEntry::NONE)
     hint += "   (Up/Down: history, Ctrl-C: quit)";
   int width = getmaxx(hint_);
   if (static_cast<int>(hint.size()) > width - 1)
@@ -755,6 +800,9 @@ void TuiApp::log_chat(std::string text, int color_pair) {
 void TuiApp::handle_key(int ch) {
   if (stage_ == ClientStage::LOBBY && !wizard_active_ &&
       text_entry_ == TextEntry::NONE && handle_lobby_key(ch))
+    return;
+  if (stage_ != ClientStage::LOBBY && !wizard_active_ &&
+      handle_game_key(ch))
     return;
   switch (ch) {
   case KEY_RESIZE:
@@ -863,6 +911,193 @@ void TuiApp::handle_key(int ch) {
       ++cursor_;
     }
     break;
+  }
+}
+
+std::vector<TuiApp::GameButton> TuiApp::game_buttons() const {
+  std::vector<GameButton> buttons;
+  char buf[128];
+  if (stage_ == ClientStage::ROOM) {
+    buttons.push_back({ready_sent_ ? "Ready (sent)" : "Ready",
+                       GameAction::READY, 0, !ready_sent_});
+  } else if (stage_ == ClientStage::GAME && game_state_.valid) {
+    const auto &st = game_state_.state;
+    bool you = st.your_index < st.cur_users;
+    bool done = you && (st.players[st.your_index].state_flags &
+                        PLAYER_FLAG_DONE);
+    if (st.stage == GameStage::BID_PROPERTY) {
+      bool your_turn = you && st.waiting_user == st.your_index && !done;
+      int money = you ? static_cast<int>(st.players[st.your_index].money)
+                      : 0;
+      int amount = std::max(1, std::min(bid_amount_, std::max(money, 1)));
+      std::snprintf(buf, sizeof(buf), "Bid %d  (Left/Right adjusts)",
+                    amount);
+      buttons.push_back({buf, GameAction::BID, amount, your_turn});
+      buttons.push_back({"Pass", GameAction::PASS, 0, your_turn});
+      if (!your_turn)
+        buttons.push_back(
+            {done ? "(passed - waiting)" : "(waiting for your turn)",
+             GameAction::HELP, 0, false});
+    } else if (st.stage == GameStage::BID_CHECK) {
+      if (done) {
+        buttons.push_back(
+            {"(submitted - waiting)", GameAction::HELP, 0, false});
+      } else {
+        for (int card = 0; card < 256; ++card) {
+          if (has_property(st.your_properties,
+                           static_cast<uint8_t>(card))) {
+            std::snprintf(buf, sizeof(buf), "Sell property %d", card);
+            buttons.push_back({buf, GameAction::SELL, card, true});
+          }
+        }
+        buttons.push_back({"Pass (keep properties)", GameAction::PASS, 0,
+                           true});
+      }
+    }
+  }
+  buttons.push_back({"Help", GameAction::HELP, 0, true});
+  buttons.push_back({"Leave Room", GameAction::LEAVE, 0, true});
+  return buttons;
+}
+
+void TuiApp::draw_game_buttons(int y) {
+  auto buttons = game_buttons();
+  if (action_sel_ >= static_cast<int>(buttons.size()))
+    action_sel_ = static_cast<int>(buttons.size()) - 1;
+  if (action_sel_ < 0)
+    action_sel_ = 0;
+  put_line(main_, y++, "Actions:", colors_ ? COLOR_TURN : 0);
+  for (int i = 0; i < static_cast<int>(buttons.size()); ++i) {
+    bool selected =
+        game_focus_ == GameFocus::ACTIONS && i == action_sel_;
+    std::string line = selected ? " > [ " : "   [ ";
+    line += buttons[i].label;
+    line += " ]";
+    if (selected)
+      wattron(main_, A_REVERSE | A_BOLD);
+    else if (!buttons[i].enabled && colors_)
+      wattron(main_, COLOR_PAIR(COLOR_HINT));
+    put_line(main_, y, line, 0);
+    if (selected)
+      wattroff(main_, A_REVERSE | A_BOLD);
+    else if (!buttons[i].enabled && colors_)
+      wattroff(main_, COLOR_PAIR(COLOR_HINT));
+    ++y;
+  }
+}
+
+void TuiApp::activate_game_button(const GameButton &button) {
+  if (!button.enabled) {
+    log_error("That action is not available right now.");
+    return;
+  }
+  switch (button.action) {
+  case GameAction::READY: {
+    RawPacket packet{};
+    packet.cmd = CmdType::ROOM_READY;
+    send_packet(fd_, &packet);
+    ready_sent_ = true;
+    break;
+  }
+  case GameAction::BID:
+    cmd_bid(std::to_string(button.value));
+    break;
+  case GameAction::PASS: {
+    std::string error;
+    if (can_submit_pass(game_state_, error)) {
+      BidMsg packet = make_pass_packet(game_state_);
+      send_packet(fd_, &packet);
+    } else {
+      log_error(error);
+    }
+    break;
+  }
+  case GameAction::SELL:
+    cmd_sell(std::to_string(button.value));
+    break;
+  case GameAction::HELP:
+    print_help();
+    break;
+  case GameAction::LEAVE: {
+    RawPacket packet{};
+    packet.cmd = CmdType::LEAVE_ROOM;
+    if (send_packet(fd_, &packet))
+      log("Leaving room...");
+    else
+      log_error("Failed to send leave request.");
+    break;
+  }
+  }
+}
+
+bool TuiApp::handle_game_key(int ch) {
+  if (ch == '\t' || ch == KEY_BTAB) {
+    game_focus_ = game_focus_ == GameFocus::ACTIONS ? GameFocus::CHAT
+                                                    : GameFocus::ACTIONS;
+    setup_windows(); // cursor visibility follows focus
+    return true;
+  }
+  if (game_focus_ == GameFocus::CHAT) {
+    if (ch == 27) { // Esc back to buttons
+      game_focus_ = GameFocus::ACTIONS;
+      setup_windows();
+      return true;
+    }
+    return false; // typing goes to the shared line editor
+  }
+  // Button mode.
+  auto buttons = game_buttons();
+  switch (ch) {
+  case KEY_UP:
+  case 'k':
+    action_sel_ = (action_sel_ + static_cast<int>(buttons.size()) - 1) %
+                  static_cast<int>(buttons.size());
+    return true;
+  case KEY_DOWN:
+  case 'j':
+    action_sel_ = (action_sel_ + 1) % static_cast<int>(buttons.size());
+    return true;
+  case KEY_LEFT:
+  case 'h':
+  case KEY_RIGHT:
+  case 'l': {
+    int delta = (ch == KEY_LEFT || ch == 'h') ? -1 : 1;
+    if (action_sel_ < static_cast<int>(buttons.size()) &&
+        buttons[action_sel_].action == GameAction::BID) {
+      int money = 127;
+      if (game_state_.valid &&
+          game_state_.state.your_index < game_state_.state.cur_users)
+        money = static_cast<int>(
+            game_state_.state.players[game_state_.state.your_index].money);
+      bid_amount_ = std::max(1, std::min(bid_amount_ + delta,
+                                         std::max(money, 1)));
+    } else {
+      action_sel_ =
+          (action_sel_ + delta + static_cast<int>(buttons.size())) %
+          static_cast<int>(buttons.size());
+    }
+    return true;
+  }
+  case '\n':
+  case '\r':
+  case KEY_ENTER:
+  case ' ':
+    if (action_sel_ < static_cast<int>(buttons.size()))
+      activate_game_button(buttons[action_sel_]);
+    return true;
+  case KEY_MOUSE: {
+    MEVENT event;
+    if (getmouse(&event) != OK || !(event.bstate & BUTTON1_CLICKED))
+      return true;
+    if (event.x > getmaxx(main_)) {
+      // Click in the chat pane focuses the chat input.
+      game_focus_ = GameFocus::CHAT;
+      setup_windows();
+    }
+    return true;
+  }
+  default:
+    return true; // no typed commands in a room/game anymore
   }
 }
 
@@ -1094,6 +1329,11 @@ void TuiApp::submit_input() {
       }
     }
     setup_windows();
+    return;
+  }
+  if (stage_ != ClientStage::LOBBY && game_focus_ == GameFocus::CHAT) {
+    if (!line.empty())
+      send_chat(fd_, line);
     return;
   }
   if (line.empty())
@@ -1339,22 +1579,11 @@ void TuiApp::print_help() {
   if (stage_ == ClientStage::LOBBY) {
     log("Lobby: Up/Down select, Tab switches buttons/rooms,");
     log("Left/Right changes the setting number, Enter activates.");
-  } else if (stage_ == ClientStage::ROOM) {
-    log("Room commands:");
-    log("  ready           - send room-ready");
-    log("  chat <message>  - send room chat");
-    log("  leave           - leave the room");
-    log("  help");
-    log("  quit");
   } else {
-    log("Game commands:");
-    log("  bid <price>            - bid in property phase");
-    log("  pass                   - pass (Phase 1: take lowest property; Phase 2: play none)");
-    log("  sell <property>        - play a property in check phase");
-    log("  chat <message>         - send room chat");
-    log("  leave                  - leave the room");
-    log("  help");
-    log("  quit");
+    log("Up/Down select an action button, Enter activates it.");
+    log("Left/Right adjusts the bid amount on the Bid button.");
+    log("Tab switches to the chat input under the messages;");
+    log("type and press Enter to send, Tab/Esc returns to buttons.");
   }
 }
 
@@ -1524,9 +1753,7 @@ std::string TuiApp::input_prompt() const {
     return "Room ID: ";
   if (stage_ == ClientStage::LOBBY)
     return ""; // pure button mode: no command line in the lobby
-  if (stage_ == ClientStage::ROOM)
-    return "room> ";
-  return "game> ";
+  return ""; // room/game use buttons + chat input in the right pane
 }
 
 const char *TuiApp::stage_name(ClientStage stage) {

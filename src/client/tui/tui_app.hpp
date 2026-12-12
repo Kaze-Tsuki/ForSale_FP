@@ -20,9 +20,10 @@
 // column and the room list, Enter activates, and text is only typed for
 // prompts (player name, room password, rejoin token, room settings).
 // In a room / game the left pane shows ready status, table cards, each
-// player's money, bid and properties; the right pane is a fixed chat
-// window with chat and server messages. Room/game actions still use the
-// text commands (ready/bid/pass/sell/chat/leave).
+// player's money, bid and properties, with action buttons below
+// (ready / bid / pass / sell / leave). The right pane is a fixed chat
+// window with chat and server messages and the chat input directly
+// under the messages; Tab switches focus between buttons and chat.
 class TuiApp : public ClientEvents {
 public:
   TuiApp(int fd, SavedConfig config, std::filesystem::path config_file,
@@ -65,6 +66,14 @@ private:
   };
 
   enum class LobbyPane { BUTTONS, ROOMS };
+  enum class GameFocus { ACTIONS, CHAT };
+  enum class GameAction { READY, BID, PASS, SELL, HELP, LEAVE };
+  struct GameButton {
+    std::string label;
+    GameAction action;
+    int value = 0; // property card for SELL
+    bool enabled = true;
+  };
   enum class TextEntry { NONE, NAME, PASSWORD, TOKEN, ROOM_ID };
 
   // ncurses color pairs.
@@ -109,6 +118,11 @@ private:
   int pending_join_id_ = -1; // room id typed for Join by Room ID
 
   // Ready count parsed from server messages while waiting in a room.
+  GameFocus game_focus_ = GameFocus::ACTIONS;
+  int action_sel_ = 0;
+  int bid_amount_ = 1;
+  bool ready_sent_ = false;
+  GameStage last_game_stage_ = GameStage::WAITING;
   int ready_count_ = -1;
   int ready_total_ = 0;
   // Property ownership of other players, tracked from server messages
@@ -155,6 +169,10 @@ private:
 
   void handle_key(int ch);
   bool handle_lobby_key(int ch); // true when consumed by button mode
+  bool handle_game_key(int ch);  // room/game buttons + chat focus
+  std::vector<GameButton> game_buttons() const;
+  void activate_game_button(const GameButton &button);
+  void draw_game_buttons(int y);
   void activate_lobby_button();
   void join_selected_room(const std::string &password);
   void join_room_by_id(uint16_t room_id, const std::string &password);
