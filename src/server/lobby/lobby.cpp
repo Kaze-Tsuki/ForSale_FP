@@ -14,6 +14,7 @@
 #include <memory>
 #include <ranges>
 #include <string>
+#include <sys/epoll.h>
 #include <sys/socket.h>
 #include <thread>
 #include <unistd.h>
@@ -53,7 +54,16 @@ void LobbyPool::notify_all(RoomComm msg) {
   }
 }
 
-Lobby::Lobby(ServerContext *ctx) : ctx_(ctx) {}
+Lobby::Lobby(ServerContext *ctx) : ctx_(ctx) {
+  epoll_fd_ = epoll_create1(EPOLL_CLOEXEC);
+  if (epoll_fd_ < 0)
+    SLOG_ERROR("[Lobby] epoll_create1 failed: %s\n", strerror(errno));
+}
+
+Lobby::~Lobby() {
+  if (epoll_fd_ >= 0)
+    close(epoll_fd_);
+}
 
 void Lobby::start() {
   auto self = shared_from_this();
@@ -70,50 +80,61 @@ void Lobby::stop() {
 
 void Lobby::run() {
   SLOG("[Lobby][thread] start\n");
+  constexpr int kMaxEvents = 256;
+  epoll_event events[kMaxEvents];
   while (1) {
     while (!ev_qu_.is_empty()) {
       RoomComm msg = ev_qu_.get();
       if (msg.ev == RoomEvent::NORMMAL_CONNECTION) {
-        pollfds.push_back(pollfd{msg.connfd, POLLIN, 0});
-        SLOG("[Lobby] added fd=%d to lobby poll list (count=%zu)\n",
-               msg.connfd, pollfds.size());
+        if (!conn_fds_.insert(msg.connfd).second) {
+          // Same fd handed to this lobby twice; the first entry
+          // already owns it, a second epoll registration would
+          // only produce duplicate reads.
+          SLOG_WARN("[Lobby] duplicate fd=%d ignored\n", msg.connfd);
+          continue;
+        }
+        epoll_event ev{};
+        ev.events = EPOLLIN; // level-triggered (no EPOLLET)
+        ev.data.fd = msg.connfd;
+        if (epoll_ctl(epoll_fd_, EPOLL_CTL_ADD, msg.connfd, &ev) < 0)
+          SLOG_ERROR("[Lobby] epoll_ctl ADD fd=%d failed: %s\n",
+                     msg.connfd, strerror(errno));
+        SLOG("[Lobby] added fd=%d to lobby epoll set (count=%zu)\n",
+             msg.connfd, conn_fds_.size());
         // send transfer lobby
         NoteMsg x{CmdType::NOTIFY, NoteType::TRANSFER_LOBBY};
         send(msg.connfd, &x, 256, MSG_NOSIGNAL);
       }
     }
-    // update every second
-    int ret = poll(pollfds.data(), pollfds.size(), 200);
+    int ret = epoll_wait(epoll_fd_, events, kMaxEvents, 200);
     if (ret < 0) {
-      // Record to logger
+      if (errno == EINTR)
+        continue;
+      SLOG_ERROR("[Lobby] epoll_wait failed: %s\n", strerror(errno));
       break;
     }
-    if (ret == 0)
-      continue;
-    for (int i = 0; i < static_cast<int>(pollfds.size()); ++i) {
-      auto &pollfd = pollfds[i];
-      // Only read connections poll() reported readable. Reading every
-      // fd in the list blocks this lobby thread on the first silent
-      // connection, so enter/rejoin packets from later fds in the
-      // same lobby were never processed.
-      if (!(pollfd.revents & (POLLIN | POLLHUP | POLLERR)))
+    for (int i = 0; i < ret; ++i) {
+      const int fd = events[i].data.fd;
+      // Skip stale events: the fd may already have been transferred
+      // or closed earlier in this same batch (fd numbers can also
+      // be reused by a later accept).
+      if (conn_fds_.find(fd) == conn_fds_.end())
         continue;
-      const int fd = pollfd.fd;
       std::string &buffer = recv_buffers[fd];
       char chunk[256];
       int valread = recv(fd, chunk, sizeof(chunk) - buffer.size(),
                          MSG_NOSIGNAL);
       if (valread <= 0) {
         // user disconnected: close the socket or the fd leaks
+        epoll_ctl(epoll_fd_, EPOLL_CTL_DEL, fd, nullptr);
+        conn_fds_.erase(fd);
         recv_buffers.erase(fd);
-        pollfds.erase(pollfds.begin() + i);
         close(fd);
-        i--;
         continue;
       }
       buffer.append(chunk, static_cast<size_t>(valread));
       if (buffer.size() < sizeof(RawPacket))
-        continue; // partial packet; wait for the rest
+        continue; // partial packet; LT epoll reports the rest later
       RawPacket pkt_in, pkt_out;
       memcpy(&pkt_in, buffer.data(), sizeof(pkt_in));
       buffer.clear();
@@ -121,10 +142,10 @@ void Lobby::run() {
              static_cast<unsigned>(pkt_in.cmd));
 
       if (process_pkt(fd, &pkt_in, &pkt_out)) {
-        // fd transferred to a game room
+        // fd transferred to a game room: lobby no longer owns it
+        epoll_ctl(epoll_fd_, EPOLL_CTL_DEL, fd, nullptr);
+        conn_fds_.erase(fd);
         recv_buffers.erase(fd);
-        pollfds.erase(pollfds.begin() + i);
-        i--;
         continue;
       }
       if (pkt_out.cmd != CmdType::NO_MSG)

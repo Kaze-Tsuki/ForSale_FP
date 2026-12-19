@@ -22,13 +22,27 @@
 #include "lobby/lobby.hpp"
 #include "srv_lib/room.hpp"
 
-#define PORT 8888
+#define DEFAULT_PORT 8888
 // Burst connects (e.g. server open) should queue in the kernel
 // instead of being refused while the single accept loop hands
 // fds to the lobby pool.
 #define LISTEN_BACKLOG 4096
 
-int main() {
+int main(int argc, char *argv[]) {
+  int port = DEFAULT_PORT;
+  if (argc > 2) {
+    fprintf(stderr, "Usage: %s [port]\n", argv[0]);
+    return EXIT_FAILURE;
+  }
+  if (argc == 2) {
+    char *end = nullptr;
+    long parsed = strtol(argv[1], &end, 10);
+    if (end == argv[1] || *end != '\0' || parsed < 1 || parsed > 65535) {
+      fprintf(stderr, "Usage: %s [port]  (port: 1-65535)\n", argv[0]);
+      return EXIT_FAILURE;
+    }
+    port = static_cast<int>(parsed);
+  }
   // Raise the fd soft limit: a default 1024 cap silently strangles
   // accept() at ~1000 clients (EMFILE) while TCP connects still
   // succeed in the backlog, so clients hang without TRANSFER_LOBBY.
@@ -43,7 +57,7 @@ int main() {
       SLOG_WARN("fd soft limit is only %lu; many clients will fail\n",
                 (unsigned long)rl.rlim_cur);
   }
-  SLOG("Program start\n");
+  SLOG("Program start, listening port %d\n", port);
   auto context = std::make_shared<ServerContext>();
   SLOG("Data init complete\n");
 
@@ -60,7 +74,7 @@ int main() {
   memset(&address, 0, sizeof(address));
   address.sin_family = AF_INET;
   address.sin_addr.s_addr = INADDR_ANY;
-  address.sin_port = htons(PORT);
+  address.sin_port = htons(static_cast<uint16_t>(port));
 
   int opt = 1;
   if (setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt)) < 0) {

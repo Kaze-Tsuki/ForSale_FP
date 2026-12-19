@@ -7,8 +7,8 @@
 #include "data/packet.hpp"
 #include <memory>
 #include <string>
-#include <sys/poll.h>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #define LOBBY_THREAD_AMOUNT 4
@@ -19,8 +19,13 @@ class Lobby : public Room, public std::enable_shared_from_this<Lobby> {
 private:
   int hold_connections;
   ServerContext *ctx_;
-  std::vector<struct pollfd> pollfds;
-  // Partial 256-byte packets per connection, completed on later polls.
+  // Level-triggered epoll set of the connections this lobby owns.
+  // A fd is in conn_fds_ exactly while the lobby owns it: it is
+  // removed (and ownership handed over) on transfer to a game room,
+  // and removed + closed on disconnect.
+  int epoll_fd_ = -1;
+  std::unordered_set<int> conn_fds_;
+  // Partial 256-byte packets per connection, completed on later reads.
   std::unordered_map<int, std::string> recv_buffers;
 
   bool process_pkt(int fd, RawPacket *in, RawPacket *out);
@@ -29,6 +34,7 @@ private:
 
 public:
   Lobby(ServerContext *);
+  ~Lobby();
   int get_conn_amount();
   void start() override;
   void stop() override;
