@@ -323,11 +323,8 @@ void GameRoom::run() {
         user_leave(i);
         --i;
 
-        NoteMsg transfer{};
-        transfer.cmd = CmdType::NOTIFY;
-        transfer.note = NoteType::TRANSFER_LOBBY;
-        send(leaving_fd, &transfer, sizeof(transfer), MSG_NOSIGNAL);
-
+        // No TRANSFER_LOBBY here: the lobby sends it when it picks
+        // the connection up, so the client gets exactly one.
         ctx_->lobby_pool_->push_connection(
             RoomComm{RoomEvent::NORMMAL_CONNECTION, leaving_fd});
         if (fds.empty()) {

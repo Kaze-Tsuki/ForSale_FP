@@ -76,10 +76,10 @@ int TuiApp::run() {
     start_color();
     use_default_colors();
     // Deeper green than the terminal's default bright COLOR_GREEN
-    // (init_color components are 0..1000); only COLOR_YOU uses it.
+    // (init_color components are 0..1000); used by COLOR_YOU and the top bar.
     if (can_change_color())
       init_color(COLOR_GREEN, 0, 450, 0);
-    init_pair(COLOR_HEADER, COLOR_BLACK, COLOR_CYAN);
+    init_pair(COLOR_HEADER, COLOR_BLACK, COLOR_GREEN); // top bar: black on green
     init_pair(COLOR_YOU, COLOR_GREEN, -1);
     init_pair(COLOR_TURN, COLOR_YELLOW, -1);
     init_pair(COLOR_ERROR, COLOR_RED, -1);
