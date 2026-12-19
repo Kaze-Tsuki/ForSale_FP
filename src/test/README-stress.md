@@ -75,6 +75,52 @@ bash src/test/run_stress_stage.sh stage3_5000 5000 2000 300 90 500
   rx 2,474,152 / tx 216,285 封包；connect max 2098.8 ms，
   list RTT n=48100、max 5088.4 ms。
 
+## Lobby epoll 後全壓結果（2026-12-19，兩台機器）
+
+2026-12-19 lobby 由 poll 改為 epoll LT（`EPOLLIN`、無 `EPOLLET`，
+commit d5dd86b；GameRoom 仍為 poll），其後 room list cache TTL
+由 1 s 改為 1.5 s（305cb5f）。同拓樸（server 10.0.0.126:8888、
+generator agent-vm2）重跑全壓 5000 連線 / 2000 active / 300 房 /
+90 s、ramp 500/s、rounds=7，共三輪；每輪同步監控 vm2，
+總 CPU busy 38–61%（2 vCPU）、可用 RAM ≥504 MB、swap 固定
+62 MB，generator 未飽和，數據有效。三輪皆 0 連線失敗、0 斷線。
+
+| 輪次 | server 版本 | errors | timeout 通知 | in_game | games_finished | connect p50/p95 | LIST_ROOM RTT p50/p95/p99 |
+|---|---|---|---|---|---|---|---|
+| epoll-1 | d5dd86b（cache 1 s） | 39 | 347 | 1903 | 5817 | 5.5 / 70.6 ms | 19.1 / 309.2 / 997.4 ms |
+| epoll-2 | 305cb5f（cache 1.5 s） | 31 | 335 | 1880 | 5570 | 7.5 / 84.7 ms | 33.4 / 501.2 / 1887.4 ms |
+| epoll-3 | 461c453（cache 1.5 s） | 24 | 402 | 1888 | 6531 | 6.3 / 82.5 ms | 22.2 / 514.8 / 1811.6 ms |
+
+另跑半壓 2500 連線 / 1000 active / 150 房 / 90 s（d5dd86b）：
+0 連線失敗、0 斷線，errors 16、timeout 通知 110、in_game 949、
+connect p50/p95 4.7/65.0 ms、list RTT p50/p95/p99
+13.5/294.2/576.2 ms。
+
+### poll lobby 與 epoll lobby 全壓對照
+
+poll 為 2026-12-12 基準 stage3（單輪），epoll 為上表三輪中位數：
+
+| 指標 | poll lobby | epoll lobby（中位數） | 變化 |
+|---|---|---|---|
+| LIST_ROOM RTT p50 | 92.1 ms | 22.2 ms | 約 4.1 倍改善 |
+| LIST_ROOM RTT p95 | 997.0 ms | 501.2 ms | 約 2.0 倍改善 |
+| LIST_ROOM RTT p99 | 3592.4 ms | 1811.6 ms | 約 2.0 倍改善 |
+| errors | 67 | 31 | 約 -54% |
+| timeout 通知 | 558 | 402 | 約 -28% |
+| connect p50/p95 | 6.8 / 88.1 ms | 6.3 / 82.5 ms | 相近 |
+| in_game | 1898 | 1888 | 相近 |
+
+解讀：改善集中在 lobby 處理約 3000 條閒置連線的成本
+（poll 每輪掃描全部 fd，epoll 只回報有事件的 fd），
+list 中位延遲降到約四分之一、尾端約一半，errors/timeout
+同步下降；connect 與 in_game 不變，符合預期
+（accept 與遊戲邏輯未改）。
+
+注意這不是純 A/B：poll 基準是在 LIST_ROOM 分頁實作前跑的，
+epoll 後兩輪 cache TTL 為 1.5 s（poll 時 1 s），且 server
+主機狀態與輪間 variance 不小（epoll 三輪 list p95 就從
+309 到 515 ms）。方向可信，精確倍數要保留。
+
 ## 解讀
 
 - **容量達標**：三階段連線全數建立、零失敗、零斷線，遊戲持續
@@ -85,16 +131,18 @@ bash src/test/run_stress_stage.sh stage3_5000 5000 2000 300 90 500
   `You do not own that property card` 等），與 server 30 秒回合
   timeout 的 auto-pass/auto-play 通知配對出現：bot 動作被排隊
   延遲拖過 30 秒，server 先代打，遲到的 bid/sell 被正確拒絕。
-  真實 client 不會 30 秒不動作；要消掉需 generator 分散/最佳化，
-  或 server lobby 改 epoll + nonblocking send。
-- **Lobby 延遲是主要瓶頸**：只有 4 條 lobby thread
-  （`LOBBY_THREAD_AMOUNT`），stage3 list RTT p50 92.1 ms、
-  p95 約 1.0 s、p99 約 3.6 s。改進方向：lobby 改 epoll、
-  增加 lobby thread 數、nonblocking send。
+  真實 client 不會 30 秒不動作；lobby 改 epoll 後此現象減少
+  （見上表），要再消掉需 generator 分散/最佳化或 nonblocking send。
+- **Lobby 延遲曾是主要瓶頸**：poll 版只有 4 條 lobby thread
+  掃描全部 fd，stage3 list RTT p50 92.1 ms、p95 約 1.0 s、
+  p99 約 3.6 s。2026-12-19 lobby 改 epoll LT 後 p50 降至
+  約 22 ms、p95/p99 約減半（見上）；後續方向為 nonblocking
+  send 或調整 lobby thread 數。
 - **一房一 thread**：300 房約 305 threads，RSS 仍低；
   房間數再往上（1000+）thread 排程與 poll 喚醒成本會先爆。
-- **LIST_ROOM 只回前 36 房**：payload 255 B / RoomInfoBrief 7 B，
-  300 房時 client 只看得到前 36 間，需要分頁或只回摘要。
+- **LIST_ROOM 已分頁**（2026-12-12，b863c5e）：request 帶
+  1-based page（page 0 = 第一頁，舊 client 相容），每頁 42 房
+  （payload 255 B / RoomInfoBrief 6 B），超出範圍回空清單。
 - **16-bit id 迴繞**：`user_id` 與 `room_id` 都是 uint16 序號，
   累計註冊超過 65536 次後 token 會碰撞（rejoin 可能進錯房）；
   長時間營運前要改寬或回收。
