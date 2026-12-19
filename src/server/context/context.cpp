@@ -142,8 +142,8 @@ ServerContext::get_room_info() {
     return cached_room_list_;
   };
 
-  // fast path
-  if (now_ns - last_ns < seconds(1)) {
+  // fast path: room list cache TTL 1.5s (LIST_ROOM is hot under load)
+  if (now_ns - last_ns < milliseconds(1500)) {
     return read_cache();
   }
 
@@ -151,7 +151,7 @@ ServerContext::get_room_info() {
   std::lock_guard update_lock{update_mtx_};
   now_ns = steady_clock::now().time_since_epoch();
   // backup slow path
-  if (now_ns - last_update_ns_.load(std::memory_order_relaxed) < seconds(1)) {
+  if (now_ns - last_update_ns_.load(std::memory_order_relaxed) < milliseconds(1500)) {
     return read_cache();
   }
 
